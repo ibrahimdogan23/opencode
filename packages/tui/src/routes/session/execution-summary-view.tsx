@@ -3,7 +3,7 @@ import { createMemo, createSignal, For, Show } from "solid-js"
 import { usePromptRef } from "../../context/prompt"
 import { emptyPrompt } from "../../prompt/history"
 import { useToast } from "../../ui/toast"
-import type { CheckResult } from "./verification"
+import { type CheckResult, verificationLabel } from "./verification"
 import { useTheme } from "../../context/theme"
 import { stringWidth } from "../../util/string-width"
 import { shortPath } from "./change-summary"
@@ -11,7 +11,11 @@ import { executionSummary } from "./execution-summary"
 
 const labels = { added: "Added", deleted: "Deleted", modified: "Modified", written: "Written" }
 
-export function ExecutionSummary(props: { steps: readonly SessionMessageInfo[]; width: number }) {
+export function ExecutionSummary(props: {
+  steps: readonly SessionMessageInfo[]
+  width: number
+  projectChecks?: CheckResult[]
+}) {
   const theme = useTheme()
   const [expanded, setExpanded] = createSignal(false)
   const summary = createMemo(() => executionSummary(props.steps))
@@ -21,8 +25,10 @@ export function ExecutionSummary(props: { steps: readonly SessionMessageInfo[]; 
     if (edited) return "Files changed"
     return checks.length ? "Checks" : "Tool calls"
   })
-  const status = () => summary().label
-  const failed = () => summary().checks.some((item) => item.outcome === "failed" && !item.stale)
+  const checks = createMemo(() => [...summary().checks, ...(props.projectChecks ?? [])])
+  const unverified = () => summary().unverified && !props.projectChecks?.some((check) => check.kind === "Tests")
+  const status = () => verificationLabel(checks(), unverified(), summary().issues.length)
+  const failed = () => checks().some((item) => item.outcome === "failed" && !item.stale)
   const ordered = createMemo(() => summary().checks.toSorted((a, b) => priority(a) - priority(b)))
   const stats = createMemo(() => {
     const lines = summary().total
@@ -39,9 +45,9 @@ export function ExecutionSummary(props: { steps: readonly SessionMessageInfo[]; 
   const color = () =>
     failed()
       ? theme.text.feedback.error.base
-      : summary().attention
+      : unverified() || summary().issues.length || checks().some((item) => item.stale || item.outcome !== "passed")
         ? theme.text.feedback.warning.base
-        : summary().checks.length
+        : checks().length
           ? theme.text.feedback.success.base
           : theme.text.muted
   return (
@@ -55,15 +61,26 @@ export function ExecutionSummary(props: { steps: readonly SessionMessageInfo[]; 
           <span style={{ fg: color() }}>{" · " + status()}</span>
         </text>
         <Show when={expanded()}>
-          <Show when={summary().unverified}>
+          <Show when={unverified()}>
             <text fg={theme.text.feedback.warning.base}>The agent reported passing tests.</text>
             <text fg={theme.text.base}>No test run detected. Run tests to verify.</text>
+          </Show>
+          <Show when={props.projectChecks}>
+            {(results) => (
+              <box flexDirection="column">
+                <text fg={theme.text.base}>Project checks</text>
+                <For each={results()}>{(item) => <CheckRow item={item} report />}</For>
+                <Show when={ordered().length}>
+                  <text fg={theme.text.base}>Agent checks</text>
+                </Show>
+              </box>
+            )}
           </Show>
           <For each={ordered()}>{(item) => <CheckRow item={item} />}</For>
           <For each={summary().issues}>
             {(issue) => <text fg={theme.text.feedback.warning.base}>Review tool log · {issue}</text>}
           </For>
-          <Show when={summary().edited && !summary().checks.length && !summary().unverified}>
+          <Show when={summary().edited && !checks().length && !unverified()}>
             <text fg={theme.text.muted}>No verification command detected.</text>
           </Show>
           <Show when={summary().details.length}>
@@ -108,10 +125,10 @@ function priority(item: CheckResult) {
   return 1
 }
 
-function CheckRow(props: { item: CheckResult }) {
+export function CheckRow(props: { item: CheckResult; report?: boolean }) {
   const theme = useTheme()
   const [open, setOpen] = createSignal(false)
-  const prompt = usePromptRef()
+  const prompt = props.report ? undefined : usePromptRef()
   const toast = useToast()
   const item = () => props.item
   const color = () => {
@@ -121,7 +138,7 @@ function CheckRow(props: { item: CheckResult }) {
     return theme.text.feedback.warning.base
   }
   const prepare = (command: string) => {
-    const target = prompt.current
+    const target = prompt?.current
     const draft = target?.current
     if (
       !target ||
@@ -190,7 +207,11 @@ function CheckRow(props: { item: CheckResult }) {
         </Show>
       </Show>
       <Show
-        when={(item().stale || item().outcome === "failed" || item().outcome === "interrupted") && item().prepare}
+        when={
+          !props.report &&
+          (item().stale || item().outcome === "failed" || item().outcome === "interrupted") &&
+          item().prepare
+        }
         fallback={<text fg={theme.text.muted}>{item().command}</text>}
       >
         {(command) => (

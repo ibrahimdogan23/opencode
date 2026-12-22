@@ -133,6 +133,7 @@ import { useArgs } from "../../context/args"
 import { withTimestampedFallback } from "@opencode/util/session-title-fallback"
 import { SessionTurn } from "@opencode/util/session-turn"
 import { ExecutionSummary } from "./execution-summary-view"
+import { useAutomaticVerification, VerificationDock } from "./automatic-verification"
 import { followupChecks } from "./execution-summary"
 import { TextBoundary } from "@opencode/util/text-boundary"
 import { useSessionTabs, type ScrollAnchor } from "../../context/session-tabs"
@@ -203,6 +204,12 @@ export function Session(props: {
   const promptRef = usePromptRef()
   const session = createMemo(() => data.session.get(route.sessionID))
   const messages = () => data.session.message.list(route.sessionID)
+  const verification = useAutomaticVerification({
+    id: () => route.sessionID,
+    directory: () => session()?.location.directory,
+    busy: () => data.session.status(route.sessionID) === "running",
+    messages,
+  })
   const messageIndexes = createMemo(() => new Map(messages().map((message, index) => [message.id, index])))
   const legacy = createMemo(() => SessionTurn.legacy(messages()))
   const messagesBeforeRevert = () => {
@@ -1322,6 +1329,13 @@ export function Session(props: {
 
   const baseCommands = createMemo(() => [
     {
+      title: "Verify project checks before and after edits",
+      id: "session.verify",
+      group: "Session",
+      slash: { name: "verify", arguments: true as const },
+      run: verification.command,
+    },
+    {
       title: "Rename session",
       id: "session.rename",
       group: "Session",
@@ -1830,6 +1844,7 @@ export function Session(props: {
         models,
         messageIndex: (messageID) => messageIndexes().get(messageID),
         legacyTurns: legacy,
+        projectChecks: verification.forMessage,
         config,
         mutatePending,
         pendingDelivery: (inboxID) => pendingDeliveries().get(inboxID),
@@ -1937,6 +1952,7 @@ export function Session(props: {
               </Show>
             </box>
             <box flexShrink={0}>
+              <VerificationDock state={verification} />
               <Show when={!composer.open && !disabled() && queuedPrompts().length > 0}>
                 <QueuedPromptDock prompts={queuedPrompts()} onOpen={openQueuedPrompts} />
               </Show>
@@ -2436,6 +2452,7 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
       <Show when={!props.message.retry && props.message.time.completed !== undefined}>
         <ExecutionSummary
           width={ctx.width}
+          projectChecks={ctx.projectChecks?.(props.message.id)}
           steps={[
             ...SessionTurn.turnSteps(messages(), props.message, turn()),
             ...followupChecks(messages(), turn().index),

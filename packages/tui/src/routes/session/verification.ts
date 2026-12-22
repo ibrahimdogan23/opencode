@@ -139,13 +139,13 @@ export class Verification {
         paths: files.filter(later).map((file) => shortPath(file.path)),
         attempts: runs.length,
         failures: runs.filter((run) => run.outcome === "failed" || run.outcome === "interrupted").length,
-        comparison: before ? compare(before, item) : undefined,
+        comparison: before ? compareChecks(before, item) : undefined,
       }
     })
   }
 }
 
-function compare(before: Run, after: Run) {
+export function compareChecks(before: Run, after: Run) {
   if (![before, after].every((run) => (run.outcome === "passed" || run.outcome === "failed") && run.exit !== undefined))
     return
   const previous = before.failuresByName
