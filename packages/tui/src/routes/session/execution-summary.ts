@@ -1,9 +1,7 @@
 import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client"
 import { canonicalToolName, executeCalls, finiteNumber } from "../../util/tool-display"
-import { changesFor, type FileChange, mergeChange, shortPath, sumLines } from "./change-summary"
-
-type Check = "Tests" | "Build"
-type Outcome = "passed" | "failed" | "interrupted" | "unknown" | "running"
+import { changesFor, type FileChange, mergeChange, sumLines } from "./change-summary"
+import { directCheck, type Outcome, Verification, verificationLabel } from "./verification"
 
 export function toolOutcome(tool: SessionMessageAssistantTool): Outcome {
   const state = tool.state
@@ -18,30 +16,21 @@ export function toolOutcome(tool: SessionMessageAssistantTool): Outcome {
   return exit === 0 ? "passed" : "failed"
 }
 
-// Recognize direct invocations only. A pipeline's exit status may belong to a different command.
-function directCheck(command: unknown): { kind: Check; command: string } | undefined {
-  if (typeof command !== "string" || /[;&|<>$#\x60\r\n()]/.test(command)) return
-  const line = command.trim().replace(/[ \t]+/g, " ")
-  if (/(?:^| )(?:--help|-h|--version|--dry-run|--collect-only|--if-present|--list)(?: |$)/.test(line)) return
-  const tests = /^((?:bun|npm|pnpm|yarn) (?:run )?test|(?:python3? -m )?pytest|cargo test|go test)(?: |$)/.exec(line)
-  if (tests) return { kind: "Tests", command: tests[1] }
-  const build = /^((?:bun|npm|pnpm|yarn) run build|(?:pnpm|yarn|cargo|go) build)(?: |$)/.exec(line)
-  if (build) return { kind: "Build", command: build[1] }
-}
-
 export function checkKind(command: unknown) {
   return directCheck(command)?.kind
 }
 
-type Evidence = {
-  kind: Check
-  command: string
-  outcome: Outcome
-  start: number
-  order: number
-  exit?: number
-  attempts: number
-  failures: number
+// Only native shell checks immediately following this response can update its verification.
+export function followupChecks(messages: readonly SessionMessageInfo[], index = -1) {
+  const checks: SessionMessageInfo[] = []
+  if (index < 0) return checks
+  for (let i = index + 1; i < messages.length; i++) {
+    const message = messages[i]
+    if (message.type === "idle") continue
+    if (message.type !== "shell" || !directCheck(message.command)) break
+    checks.push(message)
+  }
+  return checks
 }
 
 // A claim can prompt a review, but never supplies evidence that a command succeeded.
@@ -64,12 +53,40 @@ function reportsPassingTests(message: SessionMessageInfo | undefined) {
 
 export function executionSummary(steps: readonly SessionMessageInfo[]) {
   const changes = new Map<string, FileChange>()
-  const evidence = new Map<string, Evidence>()
+  const verification = new Verification()
   const counts = { passed: 0, failed: 0, interrupted: 0, unknown: 0 }
   const issues: string[] = []
+  let first: { time: number; order: number } | undefined
   let last: { time: number; order: number } | undefined
   let order = 0
   for (const message of steps) {
+    if (message.type === "shell") {
+      const exit = finiteNumber(message.exit)
+      const outcome =
+        message.status === "running"
+          ? "running"
+          : message.status !== "exited"
+            ? "interrupted"
+            : exit === undefined
+              ? "unknown"
+              : exit === 0
+                ? "passed"
+                : "failed"
+      verification.record(
+        message.command,
+        undefined,
+        {
+          outcome,
+          exit,
+          order: ++order,
+          start: message.time.created,
+          end: message.time.completed ?? message.time.created,
+        },
+        message.output?.output ?? "",
+        !!message.output?.truncated,
+      )
+      continue
+    }
     if (message.type !== "assistant") continue
     for (const tool of message.content) {
       if (tool.type !== "tool" || tool.state.status === "streaming" || tool.state.status === "running") continue
@@ -82,21 +99,24 @@ export function executionSummary(steps: readonly SessionMessageInfo[]) {
       if (outcome === "running") continue
       const calls = name === "execute" ? executeCalls(meta?.toolCalls) : []
       if (!calls.length || outcome !== "passed") counts[outcome]++
-      const check = name === "shell" && directCheck(input.command)
-      if (check) {
-        const key = JSON.stringify([input.workdir, input.command])
-        const start = tool.time.ran ?? tool.time.created
-        const previous = evidence.get(key)
-        const latest =
-          previous && previous.start > start
-            ? previous
-            : { ...check, outcome, start, order, exit: finiteNumber(meta?.exit) }
-        evidence.set(key, {
-          ...latest,
-          attempts: (previous?.attempts ?? 0) + 1,
-          failures: (previous?.failures ?? 0) + Number(outcome === "failed" || outcome === "interrupted"),
-        })
-        continue
+      if (name === "shell") {
+        const output = tool.state.content?.[0]
+        if (
+          verification.record(
+            input.command,
+            input.workdir,
+            {
+              outcome,
+              start: tool.time.ran ?? tool.time.created,
+              end,
+              order,
+              exit: finiteNumber(meta?.exit),
+            },
+            output?.type === "text" ? output.text : "",
+            !!meta?.truncated,
+          )
+        )
+          continue
       }
       if (outcome === "failed" || outcome === "interrupted") issues.push(name + " " + outcome)
       for (const call of calls) {
@@ -111,17 +131,18 @@ export function executionSummary(steps: readonly SessionMessageInfo[]) {
       const changed = changesFor(tool, name)
       if (!changed.length && name === "execute") continue
       for (const change of changed) changes.set(change.path, mergeChange(changes.get(change.path), change, end, order))
+      const start = tool.time.ran ?? tool.time.created
+      if (!first || start < first.time) first = { time: start, order }
       if (!last || end >= last.time) last = { time: end, order }
     }
   }
 
   const details = [...changes.values()]
-  const checks = Array.from(evidence.values(), (item) => {
-    const later = (file: { time: number; order: number }) =>
-      file.time > item.start || (file.time === item.start && file.order > item.order)
-    return { ...item, stale: !!last && later(last), paths: details.filter(later).map((file) => shortPath(file.path)) }
-  })
-  const unverified = !!last && !checks.some((item) => item.kind === "Tests") && reportsPassingTests(steps.at(-1))
+  const checks = verification.results(first, last, details)
+  const unverified =
+    !!last &&
+    !checks.some((item) => item.kind === "Tests") &&
+    reportsPassingTests(steps.findLast((step) => step.type === "assistant"))
   const attention =
     Number(unverified) + issues.length + checks.filter((check) => check.stale || check.outcome !== "passed").length
   return {
@@ -132,6 +153,7 @@ export function executionSummary(steps: readonly SessionMessageInfo[]) {
     counts,
     edited: !!last,
     issues,
+    label: verificationLabel(checks, unverified, issues.length),
     unverified,
     attention,
   }

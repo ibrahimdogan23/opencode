@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import type { SessionMessageAssistant, SessionMessageAssistantTool } from "@opencode/client"
 import { SessionTurn } from "@opencode/util/session-turn"
 import { shortPath } from "../../../src/routes/session/change-summary"
-import { checkKind, executionSummary, toolOutcome } from "../../../src/routes/session/execution-summary"
+import { checkKind, executionSummary, followupChecks, toolOutcome } from "../../../src/routes/session/execution-summary"
 
 function step(...content: SessionMessageAssistantTool[]): SessionMessageAssistant {
   return {
@@ -261,4 +261,127 @@ test("a new prompt in legacy sessions starts a clean summary", () => {
   const next = step(edit)
   const history = [step(pass), { id: "u", type: "user" as const, time: { created: 4 }, text: "Next" }, next]
   expect(executionSummary(SessionTurn.turnSteps(history, next, { index: 2, legacy: true })).checks).toEqual([])
+})
+
+function run(at: number, command: string, exit: number, text: string, truncated = false) {
+  const tool = call("shell", at, { command }, { exit, truncated })
+  if (tool.state.status !== "completed") throw new Error("expected a completed shell")
+  tool.state.content = [{ type: "text", text }]
+  return tool
+}
+
+const prior = run(
+  1,
+  "pytest -q",
+  1,
+  "FAILED test_a.py::test_old\nFAILED test_a.py::test_same\n2 failed, 1 passed in 0.07s",
+)
+const current = run(
+  10,
+  "pytest -q",
+  1,
+  "FAILED test_a.py::test_new - AssertionError\nFAILED test_a.py::test_same\n2 failed, 1 passed in 0.04s",
+)
+
+test("identifies changed pytest failures even when failure counts match", () => {
+  const result = executionSummary([step(prior, edit, current)])
+  expect(result.label).toBe("Tests failed")
+  expect(result.checks[0].comparison).toMatchObject({
+    before: "failed",
+    after: "failed",
+    names: {
+      added: ["test_a.py::test_new"],
+      remaining: ["test_a.py::test_same"],
+      removed: ["test_a.py::test_old"],
+    },
+  })
+})
+
+test("does not promote a retry, a concurrent run or a stale check to an edit comparison", () => {
+  const overlap = { ...prior, time: { ...prior.time, completed: 7 } }
+  for (const history of [
+    [prior, current],
+    [overlap, edit, current],
+    [prior, edit, current, call("edit", 14, { path: "b" })],
+  ]) {
+    expect(executionSummary([step(...history)]).checks[0].comparison).toBeUndefined()
+  }
+})
+
+test("incomplete summaries cannot identify regressions by name", () => {
+  for (const next of [
+    run(8, "pytest -q", 1, "FAILED test_new.py::test_x\n2 failed in 1s"),
+    run(8, "pytest -q", 0, "2 passed in 1s", true),
+  ]) {
+    const check = executionSummary([step(prior, edit, next)]).checks[0]
+    expect(check.comparison).toBeDefined()
+    expect(check.comparison?.names).toBeUndefined()
+  }
+})
+
+test("prioritizes failures, then incomplete and outdated checks", () => {
+  const incomplete = call("shell", 9, { command: "npm run lint" }, { timeout: true })
+  expect(executionSummary([step(edit)]).label).toBe("Not verified")
+  expect(executionSummary([step(pass, edit)]).label).toBe("Recheck needed")
+  expect(executionSummary([step(pass, edit, incomplete)]).label).toBe("Check incomplete")
+  expect(executionSummary([step(pass, edit, incomplete, fail)]).label).toBe("Build failed")
+  expect(executionSummary([step(edit, call("shell", 10, { command: "ruff check" }, { exit: 0 }))]).label).toBe(
+    "Lint passed",
+  )
+})
+
+test("shows a compiler location while suppressing sensitive and irrelevant log lines", () => {
+  const compile = run(
+    9,
+    "tsc --noEmit",
+    2,
+    "Error: password=private\nsrc/a.ts(12,4): error TS2322: Type mismatch\nSECRET=x",
+  )
+  const result = executionSummary([step(edit, compile)])
+  expect(result.checks[0]).toMatchObject({
+    kind: "Type check",
+    diagnostic: "src/a.ts(12,4) · error TS2322: Type mismatch",
+    prepare: "tsc --noEmit",
+  })
+  expect(JSON.stringify(result)).not.toContain("private")
+})
+
+test("only known, unmodified commands in the default working directory can become shell drafts", () => {
+  const other = call("shell", 2, { command: "bun test", workdir: "sub" }, { exit: 1 })
+  for (const tool of [other, run(2, "pytest --token foo", 1, ""), run(2, "npm test -- extra", 1, "")])
+    expect(executionSummary([step(tool)]).checks[0].prepare).toBeUndefined()
+  for (const command of [
+    "npm test && echo ok",
+    "npm test --help",
+    "bun test --watch",
+    "pytest --collect-only",
+    "tsc --noEmit --showConfig",
+    "eslint --fix",
+    "pytestx",
+  ])
+    expect(checkKind(command)).toBeUndefined()
+})
+
+test("native shell checks update the last response until another task or unrelated command", () => {
+  const assistant = step(pass, edit)
+  const check = {
+    type: "shell" as const,
+    id: "sh",
+    shellID: "one",
+    command: "bun test",
+    status: "exited" as const,
+    exit: 0,
+    time: { created: 10, completed: 12 },
+  }
+  const idle = { type: "idle" as const, id: "i", outcome: "succeeded" as const, time: { created: 8 } }
+  const next = { type: "user" as const, id: "u", text: "Other task", time: { created: 15 } }
+  const runs = followupChecks([assistant, idle, check, next, check], 0)
+  expect(runs).toEqual([check])
+  expect(followupChecks([assistant, { ...check, command: "echo ok" }, check], 0)).toEqual([])
+  expect(executionSummary([assistant, ...runs])).toMatchObject({
+    attention: 0,
+    label: "Tests passed",
+    checks: [{ attempts: 2, comparison: { before: "passed", after: "passed" } }],
+  })
+  expect(executionSummary([assistant, { ...check, status: "running" }]).label).toBe("Checking…")
 })

@@ -1,5 +1,9 @@
 import type { SessionMessageInfo } from "@opencode/client"
 import { createMemo, createSignal, For, Show } from "solid-js"
+import { usePromptRef } from "../../context/prompt"
+import { emptyPrompt } from "../../prompt/history"
+import { useToast } from "../../ui/toast"
+import type { CheckResult } from "./verification"
 import { useTheme } from "../../context/theme"
 import { stringWidth } from "../../util/string-width"
 import { shortPath } from "./change-summary"
@@ -17,16 +21,9 @@ export function ExecutionSummary(props: { steps: readonly SessionMessageInfo[]; 
     if (edited) return "Files changed"
     return checks.length ? "Checks" : "Tool calls"
   })
-  const status = createMemo(() => {
-    const { attention, checks } = summary()
-    if (summary().unverified && attention === 1 && props.width >= 55) return "Unverified tests"
-    if (attention)
-      return props.width >= 55
-        ? "Needs attention (" + attention + ")"
-        : attention + (attention === 1 ? " alert" : " alerts")
-    if (!checks.length) return "No checks"
-    return checks.some((check) => check.failures) ? "Passed on retry" : "Passed"
-  })
+  const status = () => summary().label
+  const failed = () => summary().checks.some((item) => item.outcome === "failed" && !item.stale)
+  const ordered = createMemo(() => summary().checks.toSorted((a, b) => priority(a) - priority(b)))
   const stats = createMemo(() => {
     const lines = summary().total
     if (!lines) return ""
@@ -40,11 +37,13 @@ export function ExecutionSummary(props: { steps: readonly SessionMessageInfo[]; 
     return title().length + stats().length + status().length + stringWidth(text) + 8 <= props.width ? text : ""
   })
   const color = () =>
-    summary().attention
-      ? theme.text.feedback.warning.base
-      : summary().checks.length
-        ? theme.text.feedback.success.base
-        : theme.text.muted
+    failed()
+      ? theme.text.feedback.error.base
+      : summary().attention
+        ? theme.text.feedback.warning.base
+        : summary().checks.length
+          ? theme.text.feedback.success.base
+          : theme.text.muted
   return (
     <Show when={summary().edited || summary().attention || summary().checks.length}>
       <box paddingLeft={3} flexDirection="column">
@@ -56,45 +55,16 @@ export function ExecutionSummary(props: { steps: readonly SessionMessageInfo[]; 
           <span style={{ fg: color() }}>{" · " + status()}</span>
         </text>
         <Show when={expanded()}>
-          <Show when={summary().attention}>
-            <text fg={theme.text.feedback.warning.base}>Needs attention</text>
-            <Show when={summary().unverified}>
-              <text fg={theme.text.base}>Tests reported as passing</text>
-              <text fg={theme.text.muted}> No test command detected</text>
-              <text fg={theme.text.base}> Run tests to verify</text>
-            </Show>
-            <For each={summary().checks.filter((item) => item.outcome !== "passed" || item.stale)}>
-              {(item) => (
-                <box flexDirection="column">
-                  <text
-                    fg={item.outcome === "failed" ? theme.text.feedback.error.base : theme.text.feedback.warning.base}
-                  >
-                    {item.kind} · {item.outcome}
-                    {item.outcome === "failed" && item.exit !== undefined ? " (exit " + item.exit + ")" : ""}
-                    {item.stale ? " · stale" : ""}
-                  </text>
-                  <Show when={item.stale}>
-                    <text fg={theme.text.muted}>
-                      {" "}
-                      Later edits{item.paths.length ? " · " + item.paths.join(", ") : ""}
-                    </text>
-                  </Show>
-                  <text fg={theme.text.base}>
-                    {" "}
-                    {item.outcome === "failed"
-                      ? "Review"
-                      : item.outcome === "unknown"
-                        ? "Check status of"
-                        : "Rerun"}{" "}
-                    {item.command}
-                    {item.attempts > 1 ? " (" + item.attempts + " runs)" : ""}
-                  </text>
-                </box>
-              )}
-            </For>
-            <For each={summary().issues}>
-              {(issue) => <text fg={theme.text.feedback.warning.base}>Review tool log · {issue}</text>}
-            </For>
+          <Show when={summary().unverified}>
+            <text fg={theme.text.feedback.warning.base}>The agent reported passing tests.</text>
+            <text fg={theme.text.base}>No test run detected. Run tests to verify.</text>
+          </Show>
+          <For each={ordered()}>{(item) => <CheckRow item={item} />}</For>
+          <For each={summary().issues}>
+            {(issue) => <text fg={theme.text.feedback.warning.base}>Review tool log · {issue}</text>}
+          </For>
+          <Show when={summary().edited && !summary().checks.length && !summary().unverified}>
+            <text fg={theme.text.muted}>No verification command detected.</text>
           </Show>
           <Show when={summary().details.length}>
             <text fg={theme.text.base}>
@@ -106,7 +76,7 @@ export function ExecutionSummary(props: { steps: readonly SessionMessageInfo[]; 
                   <text fg={theme.text.base}>
                     <span style={{ fg: theme.text.muted }}>{labels[file.status]} </span>
                     {shortPath(file.path)}
-                    <Show when={file.lines} fallback={<span style={{ fg: theme.text.muted }}> · lines unknown</span>}>
+                    <Show when={file.lines}>
                       {(lines) => (
                         <>
                           <span style={{ fg: theme.text.feedback.success.base }}> +{lines().additions}</span>
@@ -125,19 +95,128 @@ export function ExecutionSummary(props: { steps: readonly SessionMessageInfo[]; 
               )}
             </For>
           </Show>
-          <For each={summary().checks.filter((item) => item.outcome === "passed" && !item.stale)}>
-            {(item) => (
-              <text fg={theme.text.feedback.success.base}>
-                {item.command} · passed
-                {item.failures ? " after " + item.failures + (item.failures === 1 ? " issue" : " issues") : ""}
-              </text>
-            )}
-          </For>
-          <Show when={summary().edited && !summary().checks.length && !summary().unverified}>
-            <text fg={theme.text.muted}>No test or build command detected</text>
-          </Show>
         </Show>
       </box>
     </Show>
+  )
+}
+
+function priority(item: CheckResult) {
+  if (item.stale) return 2
+  if (item.outcome === "failed") return 0
+  if (item.outcome === "passed") return 3
+  return 1
+}
+
+function CheckRow(props: { item: CheckResult }) {
+  const theme = useTheme()
+  const [open, setOpen] = createSignal(false)
+  const prompt = usePromptRef()
+  const toast = useToast()
+  const item = () => props.item
+  const color = () => {
+    if (item().stale) return theme.text.feedback.warning.base
+    if (item().outcome === "failed") return theme.text.feedback.error.base
+    if (item().outcome === "passed") return theme.text.feedback.success.base
+    return theme.text.feedback.warning.base
+  }
+  const prepare = (command: string) => {
+    const target = prompt.current
+    const draft = target?.current
+    if (
+      !target ||
+      !draft ||
+      draft.text ||
+      draft.files?.length ||
+      draft.agents?.length ||
+      draft.skills?.length ||
+      draft.pasted.length
+    ) {
+      toast.show({ variant: "warning", message: "Open an empty prompt to prepare a check." })
+      return
+    }
+    target.setMode("shell")
+    target.set({ ...emptyPrompt(), text: command })
+    target.focus()
+    toast.show({ variant: "info", message: "Review the shell command. Press Enter to run it." })
+  }
+  return (
+    <box flexDirection="column">
+      <text fg={color()}>
+        {item().kind} {item().outcome === "unknown" ? "result unknown" : item().outcome}
+        {item().outcome === "failed" && item().exit !== undefined ? " (exit " + item().exit + ")" : ""}
+        {item().stale ? " · earlier run" : ""}
+      </text>
+      <Show when={item().stale}>
+        <text fg={theme.text.base}>
+          {item().paths.join(", ") || "Code"} changed after the check started. Run it again.
+        </text>
+      </Show>
+      <Show when={item().diagnostic}>{(message) => <text fg={theme.text.base}>{message()}</text>}</Show>
+      <Show when={!item().diagnostic && !item().excerpt?.length && item().outcome === "failed" && !item().stale}>
+        <text fg={theme.text.muted}>Review the command output for details.</text>
+      </Show>
+      <Show when={item().comparison}>
+        {(comparison) => (
+          <box flexDirection="column">
+            <text fg={theme.text.muted}>
+              Before edits · {comparison().before} → Now · {comparison().after}
+            </text>
+            <Show when={comparison().names}>
+              {(names) => (
+                <box flexDirection="column">
+                  <FailureNames label="New failure" names={names().added} alert />
+                  <FailureNames label="Still failing" names={names().remaining} />
+                  <FailureNames label="Only failed before" names={names().removed} />
+                </box>
+              )}
+            </Show>
+          </box>
+        )}
+      </Show>
+      <Show when={item().attempts > 1 && !item().comparison}>
+        <text fg={theme.text.muted}>
+          {item().attempts} runs · {item().failures} failed or interrupted
+        </text>
+      </Show>
+      <Show when={item().excerpt?.length}>
+        <text fg={theme.text.action.primary.focused} onMouseUp={() => setOpen(!open())}>
+          {open() ? "[Hide output]" : "[Show output excerpt]"}
+        </text>
+        <Show when={open()}>
+          <box paddingLeft={1}>
+            <text fg={theme.text.muted}>{item().excerpt?.join("\n")}</text>
+          </box>
+        </Show>
+      </Show>
+      <Show
+        when={(item().stale || item().outcome === "failed" || item().outcome === "interrupted") && item().prepare}
+        fallback={<text fg={theme.text.muted}>{item().command}</text>}
+      >
+        {(command) => (
+          <text fg={theme.text.action.primary.focused} onMouseUp={() => prepare(command())}>
+            [Prepare rerun] {command()}
+          </text>
+        )}
+      </Show>
+    </box>
+  )
+}
+
+function FailureNames(props: { label: string; names: string[]; alert?: boolean }) {
+  const theme = useTheme()
+  return (
+    <>
+      <For each={props.names.slice(0, 3)}>
+        {(id) => (
+          <text fg={props.alert ? theme.text.feedback.error.base : theme.text.muted}>
+            {props.label} · {id}
+          </text>
+        )}
+      </For>
+      <Show when={props.names.length > 3}>
+        <text fg={theme.text.muted}>+{props.names.length - 3} more</text>
+      </Show>
+    </>
   )
 }

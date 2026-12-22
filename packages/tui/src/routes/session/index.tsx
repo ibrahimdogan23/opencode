@@ -133,6 +133,7 @@ import { useArgs } from "../../context/args"
 import { withTimestampedFallback } from "@opencode/util/session-title-fallback"
 import { SessionTurn } from "@opencode/util/session-turn"
 import { ExecutionSummary } from "./execution-summary-view"
+import { followupChecks } from "./execution-summary"
 import { TextBoundary } from "@opencode/util/text-boundary"
 import { useSessionTabs, type ScrollAnchor } from "../../context/session-tabs"
 import { createSingleFlight } from "../../util/single-flight"
@@ -2433,7 +2434,13 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
       </Show>
       <AssistantRetry retry={props.message.retry} />
       <Show when={!props.message.retry && props.message.time.completed !== undefined}>
-        <ExecutionSummary width={ctx.width} steps={SessionTurn.turnSteps(messages(), props.message, turn())} />
+        <ExecutionSummary
+          width={ctx.width}
+          steps={[
+            ...SessionTurn.turnSteps(messages(), props.message, turn()),
+            ...followupChecks(messages(), turn().index),
+          ]}
+        />
       </Show>
       <box paddingLeft={3} marginTop={props.message.retry || (props.message.error && !interrupted()) ? 1 : 0}>
         <text>
