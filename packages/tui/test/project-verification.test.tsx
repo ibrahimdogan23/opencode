@@ -230,6 +230,12 @@ function render(outputs?: string[], smart = false, exits?: number[]) {
   const target = { content: "test('parser', () => {})", present: true }
   const reviews: string[] = []
   const answers: string[] = []
+  const sent: { id: string; text: string }[] = []
+  const received = [
+    Promise.withResolvers<{ id: string; text: string }>(),
+    Promise.withResolvers<{ id: string; text: string }>(),
+  ]
+  const cancelled = Promise.withResolvers<string>()
   const diffs: (string | null)[][] = []
   const app = createAppFixture({
     args: { sessionID },
@@ -244,6 +250,25 @@ function render(outputs?: string[], smart = false, exits?: number[]) {
       if (decodeURIComponent(path) === "/api/fs/read/test/parser.test.ts") return new Response(target.content)
       if (path === "/api/session") return json({ data: [session], cursor: {} })
       if (path === "/api/session/" + sessionID) return json({ data: session })
+      if (path === "/api/session/" + sessionID + "/prompt" && request.method === "POST") {
+        const body = await request.json()
+        sent.push(body)
+        received[sent.length - 1]?.resolve(body)
+        return json({
+          data: {
+            id: body.id,
+            sessionID,
+            type: "user",
+            payload: { text: body.text },
+            time: { created: 10 },
+            delivery: body.delivery,
+          },
+        })
+      }
+      if (path.startsWith("/api/session/" + sessionID + "/inbox/") && request.method === "DELETE") {
+        cancelled.resolve(path)
+        return new Response(null, { status: 204 })
+      }
       if (path === "/api/session/" + sessionID + "/diff") {
         diffs.push([url.searchParams.get("from"), url.searchParams.get("to")])
         return json({
@@ -280,7 +305,7 @@ function render(outputs?: string[], smart = false, exits?: number[]) {
       if (path === "/api/model") return json({ location, data: [{ ...model, name: "Model", variants: [] }] })
     },
   })
-  return { app, calls, config, limits, target, reviews, answers, diffs }
+  return { app, calls, config, limits, target, reviews, answers, diffs, sent, received, cancelled }
 }
 
 type Setup = Awaited<ReturnType<typeof createAppFixture>>
@@ -495,6 +520,65 @@ test("ordinary checks use no AI and an invalid review never erases the compariso
   const frame = await setup.waitForFrame((frame) => frame.includes("AI review unavailable"), { maxPasses: 150 })
   expect(frame).toContain("After · 1 passed · 1 failed")
   expect(reviews).toHaveLength(1)
+})
+
+async function failedTask(setup: Setup) {
+  await setup.waitForFrame((frame) => frame.includes("Local checks"))
+  await slash(setup, "/verify --review")
+  await setup.waitForFrame((frame) => frame.includes("Uses model quota"))
+  setup.mockInput.pressEnter()
+  await setup.waitForFrame((frame) => frame.includes("Before ·"), { maxPasses: 150 })
+  emitEdit(setup, "src/a.ts", login)
+  await setup.waitForFrame((frame) => frame.includes("[Fix with agent]"), { maxPasses: 150 })
+}
+
+test("assisted repair requires consent, follows its own prompt and checks the original task again", async () => {
+  const { app, calls, sent, received, answers, reviews, diffs } = render(
+    [failedLogin, "", failedLogin, "", passedLogin, ""],
+    false,
+    [1, 0, 1, 0, 0, 0],
+  )
+  answers.push(answer("failed"), answer("verified"))
+  await using setup = await app
+  await failedTask(setup)
+  await slash(setup, "/verify fix")
+  await setup.waitForFrame((frame) => frame.includes("Fix with agent?"))
+  setup.mockInput.pressEscape()
+  await setup.waitForFrame((frame) => !frame.includes("Fix with agent?"))
+  expect(sent).toHaveLength(0)
+  await slash(setup, "/verify fix")
+  await setup.waitForFrame((frame) => frame.includes("Fix with agent?"))
+  setup.mockInput.pressEnter()
+  const repair = await received[0].promise
+  expect(repair.text).toContain(login.text)
+  expect(repair.text).toContain("Check email normalization")
+  expect(calls).toHaveLength(4)
+  emitEdit(setup, "src/a.ts", repair, 9)
+  const frame = await setup.waitForFrame((frame) => frame.includes("Repair reviewed"), { maxPasses: 150 })
+  expect(frame).toContain("Task verified")
+  expect(sent).toHaveLength(1)
+  expect(calls).toHaveLength(6)
+  expect(diffs[1]).toEqual([login.id, repair.id])
+  expect(reviews[1]).toContain('"fixedRequirements":["Uppercase email"]')
+  await slash(setup, "/verify")
+  const report = await setup.waitForFrame((frame) => frame.includes("Repair 1"))
+  expect(report).toContain("failed → verified")
+})
+
+test("stop withdraws a queued repair without rechecking or posting again", async () => {
+  const { app, calls, sent, received, answers, cancelled } = render()
+  answers.push(answer("failed"))
+  await using setup = await app
+  await failedTask(setup)
+  await slash(setup, "/verify fix")
+  await setup.waitForFrame((frame) => frame.includes("Fix with agent?"))
+  setup.mockInput.pressEnter()
+  const prompt = await received[0].promise
+  await slash(setup, "/verify stop")
+  expect(await cancelled.promise).toEndWith("/" + prompt.id)
+  await setup.waitForFrame((frame) => frame.includes("Repair stopped"))
+  expect(sent).toHaveLength(1)
+  expect(calls).toHaveLength(4)
 })
 
 test("after an edited agent turn checks run once without another prompt", async () => {

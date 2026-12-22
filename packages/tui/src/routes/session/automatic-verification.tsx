@@ -22,6 +22,7 @@ import { integrityWarnings, testEdits } from "./test-integrity"
 import type { CheckResult } from "./verification"
 import { reviewTask, taskSince, type Task, type TaskReview } from "./task-review"
 import { ReviewDetails, ReviewTitle } from "./task-review-view"
+import { canRepair, changedTests, recheck, sendRepair, validatePlan, type Repair } from "./task-repair"
 
 type Snapshot = { plan: Plan; before: CheckResult[]; boundary?: string; tests: Map<string, string>; review: boolean }
 type Session = {
@@ -74,10 +75,16 @@ export function useAutomaticVerification(session: Session) {
   const [review, setReview] = createSignal<TaskReview>()
   const [notice, setNotice] = createSignal("")
   const [reviewing, setReviewing] = createSignal(false)
+  const [repairing, setRepairing] = createSignal(false)
+  const [attempts, setAttempts] = createSignal<Repair[]>([])
+  const [fullPlan, setFullPlan] = createSignal<Plan>()
   const latest = () => session.messages().at(-1)?.id
   const [measured, setMeasured] = createSignal<string>()
   const current = () => !!after() && !problem() && !session.busy() && measured() === latest()
   const clearReview = () => {
+    setRepairing(false)
+    setAttempts([])
+    setFullPlan(undefined)
     setTask(undefined)
     setReview(undefined)
     setNotice("")
@@ -98,6 +105,14 @@ export function useAutomaticVerification(session: Session) {
     setProblem("")
   }
   const stop = () => {
+    if (repairing()) {
+      active()?.abort()
+      setRepairing(false)
+      setActive(undefined)
+      setProgress("")
+      setNotice("Repair stopped · no further attempts")
+      return
+    }
     if (!runningFull() && !reviewing()) return reset()
     active()?.abort()
     if (reviewing()) setNotice("AI review stopped. Checks retained.")
@@ -162,6 +177,111 @@ export function useAutomaticVerification(session: Session) {
           setActive(controller)
           void evaluate(goal, controller)
         }}
+      />
+    ))
+  }
+  const eligible = () => {
+    const result = review()
+    return !!result && !!task() && current() && !active() && canRepair(result)
+  }
+  const fix = async (start: Snapshot, goal: Task, before: TaskReview) => {
+    const directory = session.directory()
+    const model = session.model()
+    if (!directory || !model || !eligible() || snapshot() !== start || review() !== before || task() !== goal) return
+    const controller = new AbortController()
+    const signal = controller.signal
+    setActive(controller)
+    setRepairing(true)
+    setNotice("")
+    setProgress("Checking repair scope…")
+    try {
+      await validatePlan(client.api, directory, start.plan, signal)
+      if (!current() || signal.aborted) return
+      setProgress("Waiting for the agent to repair the task…")
+      const result = await sendRepair(
+        client.api,
+        session,
+        goal,
+        before,
+        AbortSignal.any([signal, AbortSignal.timeout(180000)]),
+      )
+      if (signal.aborted) return
+      if (typeof result === "string") {
+        setNotice(
+          result === "unchanged"
+            ? "No changes made · repair stopped"
+            : result === "other"
+              ? "New request · repair stopped"
+              : "Repair interrupted · start a new comparison",
+        )
+        return
+      }
+      if (session.busy() || latest() !== result.end) return setNotice("Session changed · repair stopped")
+      const next = { ...goal, to: result.id, end: result.end, from: goal.from ?? result.id }
+      setProgress("Rechecking repair…")
+      const measured = await recheck(client.api, directory, start, fullPlan(), signal, (command) =>
+        setProgress("Rechecking · " + command),
+      )
+      if (signal.aborted || session.busy() || latest() !== result.end) return
+      const changes = [...new Set([...edits(), ...result.edits])]
+      setEdits(changedTests(start.plan, start.tests, measured.tests, changes))
+      setReview(undefined)
+      setTask(next)
+      setFull(measured.full)
+      setAfter(measured.after)
+      setMeasured(result.end)
+      setMessageID(result.target)
+      setProgress("Reviewing repair…")
+      const updated = await reviewTask(
+        client.api,
+        {
+          sessionID: session.id(),
+          model,
+          task: next,
+          checks: [...measured.after, ...(measured.full ?? [])],
+          warnings: warnings(),
+          fixed: before.requirements.map((item) => item.requirement),
+        },
+        AbortSignal.any([signal, AbortSignal.timeout(60000)]),
+      )
+      if (signal.aborted || !current()) return
+      setReview(updated)
+      setAttempts((items) => [...items, { before, after: updated }])
+      setNotice("Repair reviewed · " + before.title + " → " + updated.title)
+    } catch (error) {
+      if (signal.aborted) return
+      setNotice(
+        error instanceof Error && error.message === "Checks changed. Run /verify new."
+          ? error.message
+          : "Repair or review incomplete · no further attempts",
+      )
+    } finally {
+      if (active() === controller) {
+        setRepairing(false)
+        setActive(undefined)
+        setProgress("")
+      }
+    }
+  }
+  const askFix = () => {
+    const start = snapshot()
+    const goal = task()
+    const result = review()
+    if (!start || !goal || !result || !eligible()) return warn("Review a current, actionable task first.")
+    dialog.replace(() => (
+      <DialogConfirm
+        title="Fix with agent?"
+        message={[
+          "Send structured feedback to the current agent. It can edit files using its existing permissions.",
+          "One repair, the same checks and a new AI review. Uses model quota.",
+          ...start.plan.commands,
+          ...(fullPlan()?.commands ?? []),
+          "",
+          goal.text.slice(0, 180),
+          result.next.slice(0, 180),
+        ].join("\n")}
+        label={{ confirm: "Fix once" }}
+        onConfirm={() => void fix(start, goal, result)}
       />
     ))
   }
@@ -247,6 +367,7 @@ export function useAutomaticVerification(session: Session) {
       if (signal.aborted) return
       if (standalone) {
         setFull(undefined)
+        setFullPlan(undefined)
         setReview(undefined)
         setNotice("")
       }
@@ -277,18 +398,11 @@ export function useAutomaticVerification(session: Session) {
       if (signal.aborted) return
       if (standalone) {
         setFull(results)
+        setFullPlan(plan)
         return
       }
       if (previous) {
-        const review = [...changes]
-        for (const path of plan.targets) {
-          if (!tests.has(path) || !previous.tests.has(path)) {
-            review.push("Could not compare test file · " + path)
-          } else if (tests.get(path) !== previous.tests.get(path) && !changes.some((change) => change.endsWith(path))) {
-            review.push("Test file modified · " + path)
-          }
-        }
-        setEdits(review)
+        setEdits(changedTests(plan, previous.tests, tests, changes))
         setMessageID(target)
         setMeasured(latest())
         setAfter(compareProjectChecks(previous.before, results))
@@ -313,7 +427,7 @@ export function useAutomaticVerification(session: Session) {
 
   // Changes during a run make its baseline ambiguous. Cancel instead of reporting it as a clean measurement.
   createEffect(() => {
-    if (!active() || !session.busy()) return
+    if (!active() || !session.busy() || repairing()) return
     reset()
     setProblem("Session started during checks. Run /verify new.")
   })
@@ -345,6 +459,8 @@ export function useAutomaticVerification(session: Session) {
           after={after()}
           warnings={warnings()}
           review={review()}
+          attempts={attempts()}
+          fix={eligible() ? askFix : undefined}
           full={full()}
           runFull={canRunFull() ? runFull : undefined}
         />
@@ -361,6 +477,8 @@ export function useAutomaticVerification(session: Session) {
   const command = (input?: string) => {
     dialog.clear()
     const value = input?.trim() ?? ""
+    if (value === "fix") return askFix()
+    if (repairing() && value !== "stop" && value !== "clear") return warn("Repair in progress · /verify stop")
     if (value === "review" || value.startsWith("review ")) return askReview(value.slice(6).trim())
     const withReview = /(?:^|\s)--review(?:\s|$)/.test(value)
     const raw = value.replace(/(?:^|\s)--review(?=\s|$)/, "").trim()
@@ -409,6 +527,8 @@ export function useAutomaticVerification(session: Session) {
     review,
     notice,
     askReview,
+    askFix,
+    eligible,
     current,
     reviewForMessage: (id: string) => (id === messageID() ? review() : undefined),
   }
@@ -500,6 +620,11 @@ export function VerificationDock(props: { state: ReturnType<typeof useAutomaticV
                 [AI review]
               </text>
             </Show>
+            <Show when={state.eligible()}>
+              <text fg={theme.text.action.primary.focused} onMouseUp={state.askFix}>
+                [Fix with agent]
+              </text>
+            </Show>
           </Show>
           <text fg={theme.text.muted} onMouseUp={state.stop}>
             {state.progress() ? "[Stop]" : "[Clear]"}
@@ -512,6 +637,8 @@ export function VerificationDock(props: { state: ReturnType<typeof useAutomaticV
 
 function VerificationReport(props: {
   start: Snapshot
+  attempts: Repair[]
+  fix?: () => void
   review?: TaskReview
   after?: CheckResult[]
   warnings: string[]
@@ -550,6 +677,27 @@ function VerificationReport(props: {
             </Show>
           </box>
           <TestWarnings warnings={props.warnings} />
+          <For each={props.attempts}>
+            {(item, index) => (
+              <box flexDirection="column">
+                <text fg={theme.text.base}>
+                  Repair {index() + 1} · {item.before.title} → {item.after.title}
+                </text>
+                <For each={item.after.requirements}>
+                  {(criterion, i) => (
+                    <text fg={theme.text.muted}>
+                      {criterion.requirement} · {item.before.requirements[i()].status} → {criterion.status}
+                    </text>
+                  )}
+                </For>
+              </box>
+            )}
+          </For>
+          <Show when={props.fix}>
+            <text fg={theme.text.action.primary.focused} onMouseUp={() => props.fix?.()}>
+              [Fix with agent] /verify fix
+            </text>
+          </Show>
           <Show when={props.review}>{(review) => <ReviewDetails review={review()} />}</Show>
           <CheckDetails
             items={props.after ?? props.start.before}
