@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
 import { createAppFixture } from "./fixture/app"
-import { directory, json } from "./fixture/tui-client"
-import { discoverChecks } from "../src/routes/session/project-checks"
+import { createApi, createFetch, directory, json } from "./fixture/tui-client"
+import { discoverChecks, projectPlan } from "../src/routes/session/project-checks"
+import { compareChecks, Verification, verificationLabel } from "../src/routes/session/verification"
 
 test("uses declared managers over lock files and runs only recognized scripts", () => {
   const manifest = JSON.stringify({
@@ -50,6 +51,95 @@ test("combines Python, Go and Rust checks, with no guesses for an empty director
   expect(discoverChecks([]).commands).toEqual([])
 })
 
+test("recognizes Windows test directories and ignores the root test guard", () => {
+  expect(discoverChecks([".\\tests\\", "pyproject.toml"]).commands).toEqual(["python -m pytest -q"])
+  const manifest = JSON.stringify({ scripts: { test: "echo 'do not run tests from root' && exit 1", lint: "oxlint" } })
+  expect(discoverChecks(["bun.lock"], manifest).commands).toEqual(["bun run lint"])
+})
+
+test("resolves the server workspace, respects exclusions and signs the inherited configuration", async () => {
+  const root = { packageManager: "bun@1.4", workspaces: { packages: ["packages/*", "!packages/private"] } }
+  const child = { scripts: { test: "bun test" } }
+  const queue: unknown[] = []
+  const api = createApi(
+    createFetch((url) => {
+      if (url.pathname === "/api/fs/list") {
+        if (queue[0] !== null) return json({ location, data: [{ path: "package.json", type: "file" }] })
+        queue.shift()
+        return json({ location, data: [] })
+      }
+      if (url.pathname === "/api/fs/read/package.json") return json(queue.shift())
+    }).fetch,
+  )
+  const signal = AbortSignal.timeout(5000)
+  queue.push(child, null, root)
+  const local = await projectPlan(api, "C:\\repo\\packages\\ui", signal)
+  expect(local.commands).toEqual(["bun run test"])
+  queue.push(root, child)
+  const selected = await projectPlan(api, "C:\\repo", signal, "packages/ui")
+  expect(selected.directory).toBe(local.directory)
+  expect(selected.signature).toBe(local.signature)
+  queue.push({ ...root, packageManager: "yarn@4" }, child)
+  expect((await projectPlan(api, "C:\\repo", signal, "packages/ui")).signature).not.toBe(local.signature)
+  queue.push(root, { ...child, packageManager: "pnpm@9" })
+  expect((await projectPlan(api, "/repo", signal, "packages/ui")).commands).toEqual(["pnpm run test"])
+  queue.push(root)
+  await expect(projectPlan(api, "/repo", signal, "packages/private")).rejects.toThrow("declared workspace")
+  await expect(projectPlan(api, "/repo", signal, "packages/../private")).rejects.toThrow("Invalid workspace path")
+})
+
+function result(output: string, exit = 1, truncated = false) {
+  const verification = new Verification()
+  verification.record(
+    "bun run test",
+    directory,
+    { start: 1, end: 2, order: 0, exit, outcome: exit ? "failed" : "passed" },
+    output,
+    truncated,
+  )
+  return verification.results(undefined, undefined, [])[0]
+}
+
+test("compares Bun recaps, including failures added to an already failing command", () => {
+  const one = result("(fail) original [1.2ms]\n2 pass\n1 skip\n1 fail\nRan 4 tests across 1 file.")
+  const two = result(
+    "(fail) original [3ms]\n(fail) added\n(fail) added\n1 pass\n1 skip\n2 fail\nRan 4 tests across 1 file.",
+  )
+  expect(two.totals).toEqual({ passed: 1, skipped: 1, failed: 2 })
+  expect(compareChecks(one, two)).toMatchObject({
+    regression: true,
+    failed: { before: 1, after: 2 },
+    names: { added: ["added"], remaining: ["original"], removed: [] },
+  })
+  const clipped = result("1 pass\n1 skip\n2 fail\nRan 4 tests across 1 file.", 1, true)
+  expect(compareChecks(one, clipped)?.regression).toBe(true)
+  expect(compareChecks(one, clipped)?.names).toBeUndefined()
+  const repeated = result("(fail) original\n(fail) original\n1 pass\n1 skip\n2 fail\nRan 4 tests across 1 file.")
+  expect(compareChecks(one, repeated)?.names).toEqual({ added: ["original"], remaining: ["original"], removed: [] })
+  expect(result("2 pass\n2 fail\nRan 8 tests across 1 file.").totals).toBeUndefined()
+})
+
+test("handles skipped tests and pytest parameters without revealing unsafe values", () => {
+  const output =
+    "FAILED tests/test_utils.py::test_name[Foo.Bar-foo-bar] - AssertionError\n1 failed, 669 passed, 1 skipped, 8 warnings, 12037 subtests passed in 78.22s"
+  expect(result(output)).toMatchObject({
+    totals: { passed: 669, failed: 1, skipped: 1 },
+    failuresByName: ["tests/test_utils.py::test_name[Foo.Bar-foo-bar]"],
+  })
+  expect(result(output.replace("Foo.Bar", "password=42")).failuresByName).toBeUndefined()
+})
+
+test.each([
+  "+ FullyQualifiedErrorId : CommandNotFoundException",
+  "sh: 1: bun: not found",
+  "python: No module named pytest",
+])("separates unavailable tools from regressions (%s)", (output) => {
+  const missing = result(output)
+  expect(missing.outcome).toBe("unavailable")
+  expect(verificationLabel([missing], false, 0)).toBe("Check unavailable")
+  expect(compareChecks(result("", 0), missing)).toBeUndefined()
+})
+
 const sessionID = "ses_verify_project"
 const location = { directory }
 const model = { providerID: "provider", id: "model" }
@@ -66,7 +156,7 @@ const session = {
   time: { created: 0, updated: 0 },
 }
 
-function render() {
+function render(outputs?: string[]) {
   const calls: string[] = []
   const files = ["package.json", "package-lock.json"]
   const config = { scripts: { test: "node test.js", build: "tsc" } }
@@ -84,14 +174,15 @@ function render() {
       if (path === "/api/shell" && request.method === "POST") {
         const body = await request.json()
         calls.push(body.command)
-        const exit = calls.length === 1 || calls.length === 4 ? 1 : 0
+        const exit = outputs ? Number(!!outputs[calls.length - 1]) : calls.length === 1 || calls.length === 4 ? 1 : 0
         return json({
           location,
           data: { id: "sh_" + calls.length, status: "exited", exit, time: { started: 1, completed: 2 } },
         })
       }
       if (path.startsWith("/api/shell/") && path.endsWith("/output")) {
-        const output = calls.length === 4 ? "parser.ts(1,14): error TS2322: Type mismatch" : ""
+        const output =
+          outputs?.[calls.length - 1] ?? (calls.length === 4 ? "parser.ts(1,14): error TS2322: Type mismatch" : "")
         return json({ location, data: { output, cursor: output.length, size: output.length, truncated: false } })
       }
       if (path.startsWith("/api/shell/") && request.method === "DELETE") return new Response(null, { status: 204 })
@@ -135,6 +226,27 @@ test("manual /verify after reruns the same checks and shows the changed outcome 
   expect(report).toContain("TS2322")
   expect(report).toContain("Before edits · passed")
   expect(report).toContain("Before edits · failed")
+})
+
+test("shows the new failure even though the tests already failed and the build is unavailable", async () => {
+  const { app, calls } = render([
+    "(fail) old\n2 pass\n1 fail\nRan 3 tests across 1 file.",
+    "",
+    "(fail) old\n(fail) new\n1 pass\n2 fail\nRan 3 tests across 1 file.",
+    "sh: tsc: not found",
+  ])
+  await using setup = await app
+  await baseline(setup, calls)
+  await slash(setup, "/verify after")
+  const dock = await setup.waitForFrame((frame) => frame.includes("1 → 2 failed"), { maxPasses: 120 })
+  expect(dock).toContain("1 unavailable")
+  expect(dock).not.toContain("New failure · npm run build")
+  await slash(setup, "/verify")
+  const report = await setup.waitForFrame((frame) => frame.includes("Project verification"), { maxPasses: 120 })
+  expect(report).toContain("New failure · new")
+  expect(report).toContain("Still failing · old")
+  expect(report).toContain("1 passed · 2 failed · 0 skipped")
+  expect(report).toContain("Build unavailable")
 })
 
 test("does not run modified package scripts against an approved baseline", async () => {

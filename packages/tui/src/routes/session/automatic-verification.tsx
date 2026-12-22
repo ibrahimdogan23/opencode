@@ -24,8 +24,14 @@ type Session = {
 function reportTitle(checks: CheckResult[]) {
   const passed = checks.filter((item) => item.outcome === "passed").length
   const failed = checks.filter((item) => item.outcome === "failed").length
-  const missing = checks.length - passed - failed
-  return [passed + " passed", failed && failed + " failed", missing && missing + " incomplete"]
+  const unavailable = checks.filter((item) => item.outcome === "unavailable").length
+  const missing = checks.length - passed - failed - unavailable
+  return [
+    passed + " passed",
+    failed && failed + " failed",
+    unavailable && unavailable + " unavailable",
+    missing && missing + " incomplete",
+  ]
     .filter(Boolean)
     .join(" · ")
 }
@@ -53,7 +59,9 @@ export function useAutomaticVerification(session: Session) {
   const identity = createMemo(() => JSON.stringify([session.id(), session.directory()]))
   createEffect(on(identity, reset, { defer: true }))
   const warn = (message: string) => toast.show({ variant: "warning", message })
-  const run = async (plan?: Plan, previous?: Snapshot, target?: string) => {
+  const run = async (input?: Plan | string, previous?: Snapshot, target?: string) => {
+    const plan = typeof input === "string" ? undefined : input
+    const workspace = typeof input === "string" ? input : input?.workspace
     const directory = session.directory()
     if (!directory || session.busy()) return warn("Wait until the session is idle.")
     if (active()) return warn("Verification is already running.")
@@ -63,13 +71,18 @@ export function useAutomaticVerification(session: Session) {
     setProgress("Discovering project checks…")
     setActive(controller)
     try {
-      const current = await projectPlan(client.api, directory, AbortSignal.any([signal, AbortSignal.timeout(15000)]))
+      const current = await projectPlan(
+        client.api,
+        directory,
+        AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+        workspace,
+      )
       if (signal.aborted) return
       if (!plan) {
         if (!current.commands.length) return warn(current.notices[0] ?? "No supported checks found in this directory.")
         const id = session.id()
         const lines = [
-          directory,
+          current.directory,
           "",
           ...current.commands,
           ...current.notices,
@@ -148,7 +161,7 @@ export function useAutomaticVerification(session: Session) {
     const action = input?.trim()
     if (action === "stop" || action === "clear") return reset()
     if (action === "after") return compare()
-    if (action && action !== "new") return warn("Use /verify, /verify new, /verify after or /verify stop.")
+    if (action && action !== "new") return void run(action)
     if (!action && snapshot() && !problem()) return show()
     void run()
   }
@@ -178,18 +191,20 @@ export function VerificationDock(props: { state: ReturnType<typeof useAutomaticV
     <Show when={state.progress() || state.problem() || state.snapshot()}>
       <box flexDirection="column" paddingLeft={2}>
         <text fg={color()} onMouseUp={state.show}>
-          Verify · {label()}
+          Verify · {state.snapshot()?.plan.workspace ? state.snapshot()?.plan.workspace + " · " : ""}
+          {label()}
         </text>
         <Show when={!state.progress() && state.after()}>
           {(results) => (
-            <For
-              each={results().filter(
-                (item) =>
-                  (item.comparison?.before === "passed" && item.outcome === "failed") ||
-                  item.comparison?.names?.added.length,
+            <For each={results().filter((item) => item.comparison?.regression)}>
+              {(item) => (
+                <text fg={theme.text.feedback.error.base}>
+                  New failure · {item.command}
+                  <Show when={item.comparison?.failed}>
+                    {(counts) => " · " + counts().before + " → " + counts().after + " failed"}
+                  </Show>
+                </text>
               )}
-            >
-              {(item) => <text fg={theme.text.feedback.error.base}>New failure · {item.command}</text>}
             </For>
           )}
         </Show>

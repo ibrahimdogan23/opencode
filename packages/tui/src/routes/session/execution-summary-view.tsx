@@ -169,6 +169,13 @@ export function CheckRow(props: { item: CheckResult; report?: boolean }) {
           {item().paths.join(", ") || "Code"} changed after the check started. Run it again.
         </text>
       </Show>
+      <Show when={item().totals}>
+        {(counts) => (
+          <text fg={theme.text.base}>
+            {counts().passed} passed · {counts().failed} failed · {counts().skipped} skipped
+          </text>
+        )}
+      </Show>
       <Show when={item().diagnostic}>{(message) => <text fg={theme.text.base}>{message()}</text>}</Show>
       <Show when={!item().diagnostic && !item().excerpt?.length && item().outcome === "failed" && !item().stale}>
         <text fg={theme.text.muted}>Review the command output for details.</text>
@@ -178,6 +185,9 @@ export function CheckRow(props: { item: CheckResult; report?: boolean }) {
           <box flexDirection="column">
             <text fg={theme.text.muted}>
               Before edits · {comparison().before} → Now · {comparison().after}
+              <Show when={comparison().failed}>
+                {(counts) => " · " + counts().before + " → " + counts().after + " failed"}
+              </Show>
             </text>
             <Show when={comparison().names}>
               {(names) => (
@@ -226,17 +236,23 @@ export function CheckRow(props: { item: CheckResult; report?: boolean }) {
 
 function FailureNames(props: { label: string; names: string[]; alert?: boolean }) {
   const theme = useTheme()
+  const groups = createMemo(() => {
+    const counts = new Map<string, number>()
+    for (const name of props.names) counts.set(name, (counts.get(name) ?? 0) + 1)
+    return [...counts]
+  })
   return (
     <>
-      <For each={props.names.slice(0, 3)}>
-        {(id) => (
+      <For each={groups().slice(0, 3)}>
+        {([id, count]) => (
           <text fg={props.alert ? theme.text.feedback.error.base : theme.text.muted}>
             {props.label} · {id}
+            {count > 1 ? " ×" + count : ""}
           </text>
         )}
       </For>
-      <Show when={props.names.length > 3}>
-        <text fg={theme.text.muted}>+{props.names.length - 3} more</text>
+      <Show when={groups().length > 3}>
+        <text fg={theme.text.muted}>+{groups().length - 3} more</text>
       </Show>
     </>
   )

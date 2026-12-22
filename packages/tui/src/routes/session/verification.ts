@@ -1,4 +1,5 @@
 import { shortPath } from "./change-summary"
+import { safeLine, testOutput, unavailable, type Totals } from "./check-output"
 
 type Kind = "Tests" | "Build" | "Type check" | "Lint"
 export type Outcome = "passed" | "failed" | "interrupted" | "unknown" | "running"
@@ -6,7 +7,8 @@ type Run = {
   kind: Kind
   command: string
   prepare?: string
-  outcome: Outcome
+  outcome: Outcome | "unavailable"
+  totals?: Totals
   start: number
   end: number
   order: number
@@ -54,12 +56,6 @@ function outputLines(output: string) {
     .map((line) => line.trim())
 }
 
-function safeLine(line: string) {
-  return !/[\p{Cc}\p{Cf}]|password|secret|token\s*[=:]|authorization|api[_-]?key|bearer\s|:\/\/|-----BEGIN|[A-Za-z0-9_/-]{48,}/iu.test(
-    line,
-  )
-}
-
 function diagnostic(lines: string[]) {
   for (const line of lines) {
     if (!safeLine(line)) continue
@@ -72,20 +68,6 @@ function diagnostic(lines: string[]) {
     )
       return line.slice(0, 180)
   }
-}
-
-// Compare the names only when the failure list agrees with the terminal summary.
-function pytestFailures(lines: string[], exit: number | undefined) {
-  const summary = lines.findLast((line) => /^(?:=+ )?\d+ (?:passed|failed)\b.* in \d/.test(line))
-  if (!summary || /error|deselected|skipped|xpass|xfail|rerun|interrupted/i.test(summary)) return
-  const count = Number(/(\d+) failed/.exec(summary)?.[1] ?? 0)
-  if (exit !== (count ? 1 : 0)) return
-  const ids = new Set<string>()
-  for (const line of lines) {
-    const id = /^FAILED ([\w./-]+\.py::[\w.:/-]+)(?: - |$)/.exec(line)?.[1]
-    if (id) ids.add(id)
-  }
-  if (ids.size === count) return [...ids]
 }
 
 export class Verification {
@@ -102,8 +84,12 @@ export class Verification {
     if (!check) return false
     const key = JSON.stringify([workdir, command])
     const runs = this.groups.get(key) ?? []
-    const pytest = check.command.includes("pytest") && !truncated && output.length <= 32000
-    const lines = data.outcome === "failed" || pytest ? outputLines(output) : []
+    const lines = data.outcome === "failed" || check.kind === "Tests" ? outputLines(output) : []
+    const tests =
+      check.kind === "Tests" && (data.outcome === "passed" || data.outcome === "failed")
+        ? testOutput(lines, data.exit, truncated || output.length > 32000)
+        : undefined
+    const missing = data.outcome === "failed" && !tests ? unavailable(lines, data.exit) : undefined
     const excerpt =
       data.outcome === "failed" && !output.includes("-----BEGIN")
         ? lines
@@ -115,9 +101,10 @@ export class Verification {
       ...check,
       ...data,
       prepare: workdir === undefined ? check.prepare : undefined,
-      diagnostic: data.outcome === "failed" ? diagnostic(lines) : undefined,
+      outcome: missing ? "unavailable" : data.outcome,
+      diagnostic: missing ?? (data.outcome === "failed" ? diagnostic(lines) : undefined),
       excerpt,
-      failuresByName: pytest ? pytestFailures(lines, data.exit) : undefined,
+      ...tests,
     })
     this.groups.set(key, runs)
     return true
@@ -145,18 +132,31 @@ export class Verification {
   }
 }
 
+function compareNames(previous: string[], current: string[]) {
+  const removed = [...previous]
+  const added: string[] = []
+  const remaining: string[] = []
+  for (const id of current) {
+    const index = removed.indexOf(id)
+    if (index < 0) added.push(id)
+    else remaining.push(...removed.splice(index, 1))
+  }
+  return { added, remaining, removed }
+}
+
 export function compareChecks(before: Run, after: Run) {
   if (![before, after].every((run) => (run.outcome === "passed" || run.outcome === "failed") && run.exit !== undefined))
     return
   const previous = before.failuresByName
   const current = after.failuresByName
-  const names = previous &&
-    current && {
-      added: current.filter((id) => !previous.includes(id)),
-      remaining: current.filter((id) => previous.includes(id)),
-      removed: previous.filter((id) => !current.includes(id)),
-    }
-  return { before: before.outcome, after: after.outcome, names }
+  const names = previous && current && compareNames(previous, current)
+  const failed =
+    before.totals && after.totals ? { before: before.totals.failed, after: after.totals.failed } : undefined
+  const regression =
+    (before.outcome === "passed" && after.outcome === "failed") ||
+    !!names?.added.length ||
+    !!(failed && failed.after > failed.before)
+  return { before: before.outcome, after: after.outcome, names, failed, regression }
 }
 
 export type CheckResult = ReturnType<Verification["results"]>[number]
@@ -166,6 +166,7 @@ export function verificationLabel(checks: CheckResult[], unverified: boolean, is
   if (failed.length > 1) return failed.length + " checks failed"
   if (failed.length) return failed[0].kind + " failed"
   if (checks.some((item) => item.outcome === "running")) return "Checking…"
+  if (checks.some((item) => item.outcome === "unavailable")) return "Check unavailable"
   if (checks.some((item) => item.outcome === "interrupted" || item.outcome === "unknown")) return "Check incomplete"
   if (checks.some((item) => item.stale)) return "Recheck needed"
   if (unverified) return "Tests unverified"
