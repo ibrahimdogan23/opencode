@@ -2433,7 +2433,7 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
       </Show>
       <AssistantRetry retry={props.message.retry} />
       <Show when={!props.message.retry && props.message.time.completed !== undefined}>
-        <ExecutionSummary steps={SessionTurn.turnSteps(messages(), props.message, turn())} />
+        <ExecutionSummary width={ctx.width} steps={SessionTurn.turnSteps(messages(), props.message, turn())} />
       </Show>
       <box paddingLeft={3} marginTop={props.message.retry || (props.message.error && !interrupted()) ? 1 : 0}>
         <text>

@@ -1,5 +1,6 @@
 import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client"
 import { canonicalToolName, executeCalls, finiteNumber } from "../../util/tool-display"
+import { changesFor, type FileChange, mergeChange, shortPath, sumLines } from "./change-summary"
 
 type Check = "Tests" | "Build"
 type Outcome = "passed" | "failed" | "interrupted" | "unknown" | "running"
@@ -18,38 +19,55 @@ export function toolOutcome(tool: SessionMessageAssistantTool): Outcome {
 }
 
 // Recognize direct invocations only. A pipeline's exit status may belong to a different command.
-export function checkKind(command: unknown): Check | undefined {
+function directCheck(command: unknown): { kind: Check; command: string } | undefined {
   if (typeof command !== "string" || /[;&|<>$#\x60\r\n()]/.test(command)) return
   const line = command.trim().replace(/[ \t]+/g, " ")
   if (/(?:^| )(?:--help|-h|--version|--dry-run|--collect-only|--if-present|--list)(?: |$)/.test(line)) return
-  if (/^(?:(?:bun|npm|pnpm|yarn) (?:run )?test|(?:python3? -m )?pytest|cargo test|go test)(?: |$)/.test(line))
-    return "Tests"
-  if (/^(?:(?:bun|npm|pnpm|yarn) run build|(?:pnpm|yarn|cargo|go) build)(?: |$)/.test(line)) return "Build"
+  const tests = /^((?:bun|npm|pnpm|yarn) (?:run )?test|(?:python3? -m )?pytest|cargo test|go test)(?: |$)/.exec(line)
+  if (tests) return { kind: "Tests", command: tests[1] }
+  const build = /^((?:bun|npm|pnpm|yarn) run build|(?:pnpm|yarn|cargo|go) build)(?: |$)/.exec(line)
+  if (build) return { kind: "Build", command: build[1] }
+}
+
+export function checkKind(command: unknown) {
+  return directCheck(command)?.kind
 }
 
 type Evidence = {
   kind: Check
+  command: string
   outcome: Outcome
   start: number
   order: number
   exit?: number
+  attempts: number
+  failures: number
 }
 
-function paths(value: unknown) {
-  if (!Array.isArray(value)) return []
-  return value.flatMap((entry: unknown) => {
-    if (!entry || typeof entry !== "object") return []
-    if ("file" in entry && typeof entry.file === "string") return [entry.file]
-    if ("relativePath" in entry && typeof entry.relativePath === "string") return [entry.relativePath]
-    return []
+// A claim can prompt a review, but never supplies evidence that a command succeeded.
+function reportsPassingTests(message: SessionMessageInfo | undefined) {
+  if (message?.type !== "assistant") return false
+  return message.content.some((part) => {
+    if (part.type !== "text") return false
+    return part.text.split(/```/).some((block, index) => {
+      if (index % 2) return false
+      return block.split(/(?:[.!?]\s+|\n)/).some((sentence) => {
+        if (/^\s*>|\b(?:if|when|should|would|could|might|will|not|never|expect|expected|assuming)\b/i.test(sentence))
+          return false
+        return /\btests?\s+(?:`[^`\n]{1,160}`\s+)?(?:now )?pass(?:es|ed)?\b|^\s*passes\s+`?test[\w./-]*\b/i.test(
+          sentence,
+        )
+      })
+    })
   })
 }
 
 export function executionSummary(steps: readonly SessionMessageInfo[]) {
-  const files = new Set<string>()
+  const changes = new Map<string, FileChange>()
   const evidence = new Map<string, Evidence>()
   const counts = { passed: 0, failed: 0, interrupted: 0, unknown: 0 }
-  const last = { time: -Infinity, order: -1 }
+  const issues: string[] = []
+  let last: { time: number; order: number } | undefined
   let order = 0
   for (const message of steps) {
     if (message.type !== "assistant") continue
@@ -64,39 +82,57 @@ export function executionSummary(steps: readonly SessionMessageInfo[]) {
       if (outcome === "running") continue
       const calls = name === "execute" ? executeCalls(meta?.toolCalls) : []
       if (!calls.length || outcome !== "passed") counts[outcome]++
-      if (name === "shell") {
-        const kind = checkKind(input.command)
-        if (!kind) continue
+      const check = name === "shell" && directCheck(input.command)
+      if (check) {
         const key = JSON.stringify([input.workdir, input.command])
         const start = tool.time.ran ?? tool.time.created
         const previous = evidence.get(key)
-        if (!previous || previous.start <= start)
-          evidence.set(key, { kind, outcome, start, order, exit: finiteNumber(meta?.exit) })
+        const latest =
+          previous && previous.start > start
+            ? previous
+            : { ...check, outcome, start, order, exit: finiteNumber(meta?.exit) }
+        evidence.set(key, {
+          ...latest,
+          attempts: (previous?.attempts ?? 0) + 1,
+          failures: (previous?.failures ?? 0) + Number(outcome === "failed" || outcome === "interrupted"),
+        })
         continue
       }
-      const changed = paths(meta?.files)
-      if (name === "execute") {
-        for (const call of calls) {
-          if (call.status === "completed") counts.passed++
-          if (call.status === "error") counts.failed++
-          if (call.status === "interrupted") counts.interrupted++
+      if (outcome === "failed" || outcome === "interrupted") issues.push(name + " " + outcome)
+      for (const call of calls) {
+        if (call.status === "completed") counts.passed++
+        if (call.status === "error" || call.status === "interrupted") {
+          const status = call.status === "error" ? "failed" : "interrupted"
+          counts[status]++
+          issues.push(call.tool + " " + status)
         }
-        if (!changed.length) continue
-      } else if (outcome !== "passed" || !["write", "edit", "patch"].includes(name)) continue
-      if (!changed.length && typeof input.path === "string") changed.push(input.path)
-      for (const path of changed) files.add(path.replaceAll("\\", "/").replace(/^\.\//, ""))
-      if (end >= last.time) {
-        last.time = end
-        last.order = order
       }
+      if (name !== "execute" && (outcome !== "passed" || !["write", "edit", "patch"].includes(name))) continue
+      const changed = changesFor(tool, name)
+      if (!changed.length && name === "execute") continue
+      for (const change of changed) changes.set(change.path, mergeChange(changes.get(change.path), change, end, order))
+      if (!last || end >= last.time) last = { time: end, order }
     }
   }
 
-  const checks = Array.from(evidence.values(), (item) => ({
-    kind: item.kind,
-    outcome: item.outcome,
-    exit: item.exit,
-    stale: last.time > item.start || (last.time === item.start && last.order > item.order),
-  }))
-  return { files: [...files], checks, counts, edited: last.order !== -1 }
+  const details = [...changes.values()]
+  const checks = Array.from(evidence.values(), (item) => {
+    const later = (file: { time: number; order: number }) =>
+      file.time > item.start || (file.time === item.start && file.order > item.order)
+    return { ...item, stale: !!last && later(last), paths: details.filter(later).map((file) => shortPath(file.path)) }
+  })
+  const unverified = !!last && !checks.some((item) => item.kind === "Tests") && reportsPassingTests(steps.at(-1))
+  const attention =
+    Number(unverified) + issues.length + checks.filter((check) => check.stale || check.outcome !== "passed").length
+  return {
+    files: [...changes.keys()],
+    details,
+    total: sumLines(details),
+    checks,
+    counts,
+    edited: !!last,
+    issues,
+    unverified,
+    attention,
+  }
 }

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import type { SessionMessageAssistant, SessionMessageAssistantTool } from "@opencode/client"
 import { SessionTurn } from "@opencode/util/session-turn"
+import { shortPath } from "../../../src/routes/session/change-summary"
 import { checkKind, executionSummary, toolOutcome } from "../../../src/routes/session/execution-summary"
 
 function step(...content: SessionMessageAssistantTool[]): SessionMessageAssistant {
@@ -18,7 +19,7 @@ function call(
   name: string,
   at: number,
   input: Record<string, string>,
-  metadata: Record<string, number | boolean | string | { file: string }[]> = {},
+  metadata: Record<string, number | boolean | string | Record<string, string | number>[]> = {},
 ): SessionMessageAssistantTool {
   return {
     type: "tool",
@@ -31,6 +32,108 @@ function call(
 
 const edit = call("edit", 5, { path: "src/a.ts" })
 const pass = call("bash", 2, { command: "bun test" }, { exit: 0 })
+
+test("summarizes per-file activity without counting context as an edited declaration", () => {
+  const patch = call(
+    "apply_patch",
+    1,
+    {},
+    {
+      files: [
+        {
+          file: "task.py",
+          status: "modified",
+          additions: 1,
+          deletions: 1,
+          patch: "@@ -1,3 +1,3 @@\n def solve(x):\n-    return x\n+    return x+1\n def untouched():",
+        },
+        {
+          file: "src/ui.ts",
+          status: "added",
+          additions: 1,
+          deletions: 0,
+          patch: "@@ -0,0 +1 @@\n+export const show = () => 1",
+        },
+        { file: "obsolete.md", status: "deleted", additions: 0, deletions: 3 },
+      ],
+    },
+  )
+  const next = call(
+    "edit",
+    4,
+    {},
+    {
+      files: [
+        {
+          file: "./src/ui.ts",
+          status: "modified",
+          additions: 1,
+          deletions: 1,
+          patch: "@@\n+export function render() {}",
+        },
+      ],
+    },
+  )
+  expect(executionSummary([step(patch, next)])).toMatchObject({
+    attention: 0,
+    total: { additions: 3, deletions: 5 },
+    details: [
+      { path: "task.py", status: "modified", symbols: ["solve()"] },
+      {
+        path: "src/ui.ts",
+        status: "added",
+        edits: 2,
+        symbols: ["show()", "render()"],
+        lines: { additions: 2, deletions: 1 },
+      },
+      { path: "obsolete.md", status: "deleted", symbols: [] },
+    ],
+  })
+})
+
+test("write output identifies the project file but cannot supply line totals", () => {
+  const write = call("write", 1, { path: "C:\\Users\\test\\project\\task.py", content: "def solve(x):\n    return x" })
+  if (write.state.status !== "completed") throw new Error("expected completed write")
+  write.state.content = [{ type: "text", text: "Wrote file successfully: task.py" }]
+  const result = executionSummary([step(write)])
+  expect(result.details[0]).toMatchObject({ path: "task.py", status: "modified", symbols: ["solve()"] })
+  expect(result.total).toBeUndefined()
+  expect(shortPath("C:/Users/test/project/task.py")).toBe("…/project/task.py")
+})
+
+test("missing or invalid stats never produce a partial total", () => {
+  const patch = call(
+    "patch",
+    1,
+    {},
+    {
+      files: [
+        { file: "one", additions: 2, deletions: 0 },
+        { file: "two", additions: -1, deletions: 0 },
+      ],
+    },
+  )
+  expect(executionSummary([step(patch)]).total).toBeUndefined()
+})
+
+test("a passed retry clears attention, retaining history without exposing arguments", () => {
+  const input = { command: "pytest --token private" }
+  const result = executionSummary([
+    step(call("shell", 1, input, { exit: 1 }), edit, call("shell", 8, input, { exit: 0 })),
+  ])
+  expect(result).toMatchObject({ attention: 0, checks: [{ command: "pytest", attempts: 2, failures: 1, paths: [] }] })
+  expect(JSON.stringify(result)).not.toContain("private")
+})
+
+test("a check lists only subsequent edits and counts each outstanding check once", () => {
+  const before = call("write", 1, { path: "before.ts" })
+  const interrupted = call("shell", 10, { command: "go test" }, { timeout: true })
+  const result = executionSummary([step(before, pass, edit, interrupted)])
+  expect(result).toMatchObject({
+    attention: 2,
+    checks: [{ paths: ["src/a.ts"] }, { outcome: "interrupted", paths: [] }],
+  })
+})
 const fail = call("shell", 8, { command: "npm run build" }, { exit: 2 })
 const error: SessionMessageAssistantTool = {
   ...edit,
@@ -40,6 +143,28 @@ const error: SessionMessageAssistantTool = {
 test("no checks inferred from file changes", () => {
   expect(executionSummary([step(edit)])).toMatchObject({ edited: true, checks: [] })
   expect(executionSummary([])).toMatchObject({ edited: false, files: [], checks: [] })
+})
+
+test("a success claim without a recorded test warrants review, never a pass", () => {
+  const answer = step()
+  answer.content = [{ type: "text", text: "All tests passed." }]
+  expect(executionSummary([step(edit), answer])).toMatchObject({ attention: 1, unverified: true, checks: [] })
+  expect(executionSummary([step(edit, call("shell", 8, { command: "pytest" }, { exit: 0 })), answer])).toMatchObject({
+    attention: 0,
+    unverified: false,
+  })
+})
+
+test.each([
+  "Tests should pass.",
+  "If tests pass, merge.",
+  "```\nTests passed\n```",
+  "> All tests passed.",
+  "Tests were not run.",
+])("does not treat %s as a test claim", (text) => {
+  const answer = step()
+  answer.content = [{ type: "text", text }]
+  expect(executionSummary([step(edit), answer]).attention).toBe(0)
 })
 
 test("a new turn after idle excludes checks from the previous one", () => {
@@ -83,7 +208,7 @@ test("counts paths once across writes, edits and multi-file patches", () => {
 })
 test("later edits invalidate tests across steps, build has its own status", () => {
   const summary = executionSummary([step(pass), step(edit, fail)])
-  expect(summary.checks).toEqual([
+  expect(summary.checks).toMatchObject([
     { kind: "Tests", outcome: "passed", stale: true, exit: 0 },
     { kind: "Build", outcome: "failed", stale: false, exit: 2 },
   ])
@@ -98,6 +223,7 @@ test("reads and failed edits do not invalidate a passing test", () => {
   expect(r.checks[0]?.stale).toBe(false)
   expect(r.files).toEqual([])
   expect(r.counts.failed).toBe(1)
+  expect(r.issues).toEqual(["edit failed"])
 })
 test("retry replaces only the matching command and workdir", () => {
   const build = call("shell", 10, { command: "npm run build" }, { exit: 0 })
