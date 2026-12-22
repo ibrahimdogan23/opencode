@@ -9,6 +9,7 @@ import { visitEntries } from "./anchor-view"
 import { instructionPaths, type PartRef, type SessionEntry, type SessionNode } from "./grouping/session"
 import { reasoningContent } from "./message-parts"
 import { resolvePart } from "./rows"
+import { toolOutcome } from "./execution-summary"
 
 type Item = {
   message: SessionMessageAssistant
@@ -60,6 +61,7 @@ export function busyLabel(part: Item["part"]) {
  */
 export function activitySummary(items: readonly Item[], instructions: number, closed = false) {
   const counts = { command: 0, edit: 0, thought: 0, read: 0, tool: 0, instruction: instructions }
+  const outcomes = { failed: 0, interrupted: 0 }
   items.forEach((item) => {
     if (item.part.type === "reasoning") {
       // Redacted-only reasoning renders nothing, so it isn't a visible thought.
@@ -67,11 +69,15 @@ export function activitySummary(items: readonly Item[], instructions: number, cl
       return
     }
     const name = canonicalToolName(item.part.name)
+    const outcome = toolOutcome(item.part)
+    if (outcome === "failed" || outcome === "interrupted") outcomes[outcome]++
     if (name === "execute") {
       const calls = executeCalls(
         item.part.state.status === "streaming" ? undefined : item.part.state.metadata?.toolCalls,
       ).filter((call) => call.status !== "running")
       calls.forEach((call) => {
+        if (call.status === "error") outcomes.failed++
+        if (call.status === "interrupted") outcomes.interrupted++
         if (canonicalToolName(call.tool) === "read") counts.read++
         else counts.tool++
       })
@@ -86,9 +92,9 @@ export function activitySummary(items: readonly Item[], instructions: number, cl
     else counts.tool++
   })
   return {
-    label: Object.entries(counts)
+    label: Object.entries({ ...counts, ...outcomes })
       .filter(([, count]) => count > 0)
-      .map(([name, count]) => `${count} ${name}${count === 1 ? "" : "s"}`)
+      .map(([name, count]) => `${count} ${name}${count === 1 || name in outcomes ? "" : "s"}`)
       .join(", "),
     active: items.some((item) => isActive(item, closed)),
   }

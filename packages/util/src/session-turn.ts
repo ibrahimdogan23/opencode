@@ -119,7 +119,7 @@ export function legacy(messages: readonly Message[]) {
   return !messages.some((message) => message.type === "idle")
 }
 
-function turnSteps(messages: readonly Message[], message: Message, options: Options) {
+export function turnSteps<T extends Message>(messages: readonly T[], message: T, options: Options = {}) {
   const index = options.index ?? messages.findIndex((item) => item.id === message.id)
   const end = index === -1 ? messages.length : index + 1
   const start = inputIndex(messages, end, options.legacy ?? legacy(messages))

@@ -143,6 +143,79 @@ async function withSession(run: (setup: Setup) => Promise<void>, history = messa
 }
 
 const lines = (frame: string) => frame.split("\n")
+
+test.each([44, 100])("shows the last check and later edits across steps at %i columns", async (width) => {
+  const history: SessionMessageInfo[] = [
+    { type: "user", id: "u", text: "Fix parser", time: { created: 1 } },
+    {
+      type: "assistant",
+      agent: "build",
+      model,
+      id: "one",
+      time: { created: 2, completed: 5 },
+      finish: "tool-calls",
+      content: [
+        {
+          type: "tool",
+          id: "t",
+          name: "shell",
+          time: { created: 3, completed: 4 },
+          state: {
+            status: "completed",
+            input: { command: "bun test" },
+            metadata: { exit: 0 },
+            content: [{ type: "text", text: "ok" }],
+          },
+        },
+        { type: "text", text: "Checking another case" },
+      ],
+    },
+    {
+      type: "assistant",
+      agent: "build",
+      model,
+      id: "two",
+      time: { created: 6, completed: 12 },
+      finish: "stop",
+      content: [
+        {
+          type: "tool",
+          id: "e",
+          name: "edit",
+          time: { created: 7, completed: 8 },
+          state: { status: "completed", input: { path: "parser.ts" }, content: [{ type: "text", text: "ok" }] },
+        },
+        {
+          type: "tool",
+          id: "b",
+          name: "shell",
+          time: { created: 9, completed: 10 },
+          state: {
+            status: "completed",
+            input: { command: "npm run build" },
+            metadata: { exit: 1 },
+            content: [{ type: "text", text: "error" }],
+          },
+        },
+        { type: "text", text: "Updated the parser." },
+      ],
+    },
+  ]
+  await withSession(async (setup) => {
+    setup.resize(width, 35)
+    await setup.renderOnce()
+    await setup.waitForFrame((frame) => frame.includes("Tests · passed · stale"))
+    const frame = setup.captureCharFrame()
+    expect(frame).toContain("Build · failed (exit 1)")
+    expect(frame).toContain("1 file changed")
+    expect(frame).toContain("2 succeeded")
+    expect(frame).toContain("1 failed")
+    expect(frame).not.toContain("parser.ts")
+    setup.renderer.clearSelection()
+    await setup.mockMouse.click(7, rowOf(frame, "1 file changed"))
+    await setup.waitForFrame((next) => next.includes("− 1 file changed") && next.includes("parser.ts"))
+  }, history)
+})
 const rowOf = (frame: string, label: string) => lines(frame).findIndex((line) => line.includes(label))
 
 /** Clicks the summary and returns its row in every frame rendered afterwards. */
