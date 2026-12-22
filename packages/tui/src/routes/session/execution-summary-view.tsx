@@ -11,6 +11,50 @@ import { executionSummary } from "./execution-summary"
 
 const labels = { added: "Added", deleted: "Deleted", modified: "Modified", written: "Written" }
 
+function score(outcome: string, totals: CheckResult["totals"]) {
+  return totals && totals.passed + totals.failed ? totals.passed + "/" + (totals.passed + totals.failed) : outcome
+}
+
+export function ResultTable(props: { items: CheckResult[]; before?: CheckResult[] }) {
+  const theme = useTheme()
+  const prior = (item: CheckResult) => {
+    const check = props.before?.find((other) => other.command === item.command)
+    if (check) return check.timedOut ? "timeout" : score(check.outcome, check.totals)
+    return item.comparison ? score(item.comparison.before, item.comparison.priorTotals) : "—"
+  }
+  return (
+    <box flexDirection="column">
+      <text fg={theme.text.muted}>{"Check".padEnd(12) + "Before".padEnd(13) + "After"}</text>
+      <For each={props.items}>
+        {(item) => (
+          <text fg={theme.text.base}>
+            {item.kind.padEnd(12) + prior(item).padEnd(13)}
+            <span
+              style={{
+                fg: item.stale
+                  ? theme.text.feedback.warning.base
+                  : item.outcome === "failed"
+                    ? theme.text.feedback.error.base
+                    : item.outcome === "passed"
+                      ? theme.text.feedback.success.base
+                      : theme.text.feedback.warning.base,
+              }}
+            >
+              {item.stale ? "stale" : item.timedOut ? "timeout" : score(item.outcome, item.totals)}
+            </span>
+          </text>
+        )}
+      </For>
+      <Show when={props.items.some((item) => item.totals)}>
+        <text fg={theme.text.muted}>Tests shown as passed / run</text>
+      </Show>
+      <Show when={props.items.some((item) => item.targeted)}>
+        <text fg={theme.text.feedback.warning.base}>Targeted tests only · full suite unchecked</text>
+      </Show>
+    </box>
+  )
+}
+
 export function ExecutionSummary(props: {
   steps: readonly SessionMessageInfo[]
   width: number
@@ -30,6 +74,18 @@ export function ExecutionSummary(props: {
   const status = () => verificationLabel(checks(), unverified(), summary().issues.length)
   const failed = () => checks().some((item) => item.outcome === "failed" && !item.stale)
   const ordered = createMemo(() => summary().checks.toSorted((a, b) => priority(a) - priority(b)))
+  const report = createMemo(() => props.projectChecks ?? ordered())
+  const focus = createMemo(() => {
+    const item = checks().find((check) => check.comparison?.regression && !check.stale)
+    if (item) return "New failure · " + (item.comparison?.names?.added[0] ?? item.diagnostic ?? item.kind)
+    if (unverified()) return "No test run detected · /verify to check"
+    const failure = checks().find((check) => !check.stale && check.outcome === "failed")
+    if (failure) return failure.diagnostic ?? "Review failed check · " + failure.command
+    if (checks().some((check) => check.timedOut)) return "Timed out · try /verify smart"
+    if (checks().some((check) => check.stale)) return "Edited after checks · run again"
+    if (checks().some((check) => check.targeted)) return "Targeted tests only · full suite unchecked"
+    return ""
+  })
   const stats = createMemo(() => {
     const lines = summary().total
     if (!lines) return ""
@@ -60,7 +116,15 @@ export function ExecutionSummary(props: {
           {hint()}
           <span style={{ fg: color() }}>{" · " + status()}</span>
         </text>
+        <Show when={!expanded() && focus()}>
+          <text fg={color()} onMouseUp={() => setExpanded(true)}>
+            {focus()}
+          </text>
+        </Show>
         <Show when={expanded()}>
+          <Show when={report().some((item) => item.comparison) || report().length > 1}>
+            <ResultTable items={report()} />
+          </Show>
           <Show when={unverified()}>
             <text fg={theme.text.feedback.warning.base}>The agent reported passing tests.</text>
             <text fg={theme.text.base}>No test run detected. Run tests to verify.</text>
@@ -160,10 +224,14 @@ export function CheckRow(props: { item: CheckResult; report?: boolean }) {
   return (
     <box flexDirection="column">
       <text fg={color()}>
-        {item().kind} {item().outcome === "unknown" ? "result unknown" : item().outcome}
+        {item().targeted ? "Targeted " : ""}
+        {item().kind} {item().timedOut ? "timed out" : item().outcome === "unknown" ? "result unknown" : item().outcome}
         {item().outcome === "failed" && item().exit !== undefined ? " (exit " + item().exit + ")" : ""}
         {item().stale ? " · earlier run" : ""}
       </text>
+      <Show when={item().timedOut}>
+        <text fg={theme.text.feedback.warning.base}>Incomplete · Try /verify smart or increase --timeout.</text>
+      </Show>
       <Show when={item().stale}>
         <text fg={theme.text.base}>
           {item().paths.join(", ") || "Code"} changed after the check started. Run it again.
@@ -177,6 +245,7 @@ export function CheckRow(props: { item: CheckResult; report?: boolean }) {
         )}
       </Show>
       <Show when={item().diagnostic}>{(message) => <text fg={theme.text.base}>{message()}</text>}</Show>
+      <Show when={item().assertion}>{(message) => <text fg={theme.text.base}>{message()}</text>}</Show>
       <Show when={!item().diagnostic && !item().excerpt?.length && item().outcome === "failed" && !item().stale}>
         <text fg={theme.text.muted}>Review the command output for details.</text>
       </Show>

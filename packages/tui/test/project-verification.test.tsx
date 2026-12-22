@@ -3,6 +3,7 @@ import { createAppFixture } from "./fixture/app"
 import { createApi, createFetch, directory, json } from "./fixture/tui-client"
 import { discoverChecks, projectPlan } from "../src/routes/session/project-checks"
 import { compareChecks, Verification, verificationLabel } from "../src/routes/session/verification"
+import { relatedName } from "../src/routes/session/related-tests"
 
 test("uses declared managers over lock files and runs only recognized scripts", () => {
   const manifest = JSON.stringify({
@@ -140,6 +141,59 @@ test.each([
   expect(compareChecks(result("", 0), missing)).toBeUndefined()
 })
 
+test("keeps shell arguments literal and excludes generated files", () => {
+  for (const path of [
+    "../ui.test.ts",
+    "dist/ui.test.ts",
+    "x & echo/ui.test.ts",
+    "/tmp/ui.test.ts",
+    "node_modules/ui.test.ts",
+    "a/ui.test.ts;echo",
+  ]) {
+    expect(relatedName(path, "ui", false)).toBe(false)
+  }
+  expect(relatedName("a/ui.test.tsx", "ui", false)).toBe(true)
+  expect(relatedName("tests/test_utils.py", "utils", true)).toBe(true)
+})
+
+test("resolves smart scope across imports and falls back when a target is missing", async () => {
+  const api = createApi(
+    createFetch((url) => {
+      const path = url.pathname
+      if (path === "/api/fs/list")
+        return json({
+          location,
+          data: url.searchParams.get("path")
+            ? [{ path: "src\\parser.ts", type: "file" }]
+            : [
+                { path: "package.json", type: "file" },
+                { path: "bun.lock", type: "file" },
+              ],
+        })
+      if (path === "/api/fs/read/package.json")
+        return json({ scripts: { test: "bun test --only-failures", lint: "oxlint" } })
+      if (decodeURIComponent(path) === "/api/fs/read/src/parser.ts")
+        return new Response('import { token } from "./token"')
+      if (path === "/api/fs/find") return json({ location, data: [{ path: "test\\parser.test.ts", type: "file" }] })
+    }).fetch,
+  )
+  const signal = AbortSignal.timeout(5000)
+  const create = (sources: string[], seconds = 120) =>
+    projectPlan(api, directory, signal, undefined, { sources, seconds })
+  const plan = await create(["src/token.ts"])
+  expect(plan.commands).toEqual(["bun run test ./test/parser.test.ts", "bun run lint"])
+  expect((await create(["src/token.ts"], 300)).signature).not.toBe(plan.signature)
+  expect((await create(["src/parser.ts", "src/other.ts"])).commands).toEqual(["bun run test", "bun run lint"])
+  await expect(create(["src/token.ts"], 601)).rejects.toThrow("seconds")
+})
+
+test("shows assertion evidence and hides sensitive output", () => {
+  const check = result("Expected: 8\nReceived: 9\nat <anonymous> (C:\\app\\src\\a.test.ts:8:2)")
+  expect(check.assertion).toBe("Expected: 8 · Received: 9")
+  expect(check.diagnostic).toContain("a.test.ts:8:2")
+  expect(result("Expected: 8\nReceived: password=private").assertion).toBeUndefined()
+})
+
 const sessionID = "ses_verify_project"
 const location = { directory }
 const model = { providerID: "provider", id: "model" }
@@ -156,10 +210,11 @@ const session = {
   time: { created: 0, updated: 0 },
 }
 
-function render(outputs?: string[]) {
+function render(outputs?: string[], smart = false) {
   const calls: string[] = []
-  const files = ["package.json", "package-lock.json"]
-  const config = { scripts: { test: "node test.js", build: "tsc" } }
+  const files = ["package.json", smart ? "bun.lock" : "package-lock.json"]
+  const config = { scripts: { test: smart ? "bun test" : "node test.js", build: "tsc" } }
+  const limits: number[] = []
   const app = createAppFixture({
     args: { sessionID },
     height: 44,
@@ -168,12 +223,14 @@ function render(outputs?: string[]) {
       const path = url.pathname
       if (path === "/api/fs/list") return json({ location, data: files.map((path) => ({ path, type: "file" })) })
       if (path === "/api/fs/read/package.json") return new Response(JSON.stringify(config))
+      if (path === "/api/fs/find") return json({ location, data: [{ path: "test/parser.test.ts", type: "file" }] })
       if (path === "/api/session") return json({ data: [session], cursor: {} })
       if (path === "/api/session/" + sessionID) return json({ data: session })
       if (path.startsWith("/api/session/" + sessionID + "/")) return json({ data: [], cursor: {} })
       if (path === "/api/shell" && request.method === "POST") {
         const body = await request.json()
         calls.push(body.command)
+        limits.push(body.timeout)
         const exit = outputs ? Number(!!outputs[calls.length - 1]) : calls.length === 1 || calls.length === 4 ? 1 : 0
         return json({
           location,
@@ -192,7 +249,7 @@ function render(outputs?: string[]) {
       if (path === "/api/model") return json({ location, data: [{ ...model, name: "Model", variants: [] }] })
     },
   })
-  return { app, calls, config }
+  return { app, calls, config, limits }
 }
 
 type Setup = Awaited<ReturnType<typeof createAppFixture>>
@@ -247,6 +304,31 @@ test("shows the new failure even though the tests already failed and the build i
   expect(report).toContain("Still failing · old")
   expect(report).toContain("1 passed · 2 failed · 0 skipped")
   expect(report).toContain("Build unavailable")
+})
+
+test("previews and reuses the same targeted command and timeout across edits", async () => {
+  const { app, calls, limits } = render(
+    ["", "", "Expected: 8\nReceived: 9\n(fail) parse\n2 pass\n1 fail\nRan 3 tests across 1 file.", ""],
+    true,
+  )
+  await using setup = await app
+  await setup.waitForFrame((frame) => frame.includes("Local checks"), { maxPasses: 150 })
+  await slash(setup, "/verify smart src/parser.ts --timeout 90")
+  const command = "bun run test ./test/parser.test.ts"
+  const preview = await setup.waitForFrame((frame) => frame.includes("Verify this project?"), { maxPasses: 150 })
+  expect(preview).toContain(command)
+  expect(preview).toContain("90s per check")
+  expect(calls).toEqual([])
+  setup.mockInput.pressEnter()
+  await setup.waitForFrame((frame) => frame.includes("Targeted · Before · 2 passed"), { maxPasses: 150 })
+  await slash(setup, "/verify after")
+  await setup.waitForFrame((frame) => frame.includes("Targeted · After · 1 passed"), { maxPasses: 150 })
+  await slash(setup, "/verify")
+  const report = await setup.waitForFrame((frame) => frame.includes("Project verification"), { maxPasses: 150 })
+  expect(report).toContain("full suite unchecked")
+  expect(report).toContain("Expected: 8 · Received: 9")
+  expect(calls).toEqual([command, "bun run build", command, "bun run build"])
+  expect(limits).toEqual([90000, 90000, 90000, 90000])
 })
 
 test("does not run modified package scripts against an approved baseline", async () => {

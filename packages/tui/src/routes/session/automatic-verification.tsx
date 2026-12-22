@@ -9,8 +9,8 @@ import { DialogConfirm } from "../../ui/dialog-confirm"
 import { useToast } from "../../ui/toast"
 import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { executionSummary } from "./execution-summary"
-import { CheckRow } from "./execution-summary-view"
-import { compareProjectChecks, projectPlan, runProjectChecks, type Plan } from "./project-checks"
+import { CheckRow, ResultTable } from "./execution-summary-view"
+import { compareProjectChecks, projectPlan, runProjectChecks, type Plan, type CheckOptions } from "./project-checks"
 import type { CheckResult } from "./verification"
 
 type Snapshot = { plan: Plan; before: CheckResult[]; boundary?: string }
@@ -59,9 +59,12 @@ export function useAutomaticVerification(session: Session) {
   const identity = createMemo(() => JSON.stringify([session.id(), session.directory()]))
   createEffect(on(identity, reset, { defer: true }))
   const warn = (message: string) => toast.show({ variant: "warning", message })
-  const run = async (input?: Plan | string, previous?: Snapshot, target?: string) => {
-    const plan = typeof input === "string" ? undefined : input
-    const workspace = typeof input === "string" ? input : input?.workspace
+  const run = async (
+    input?: Plan | { workspace?: string; options: CheckOptions },
+    previous?: Snapshot,
+    target?: string,
+  ) => {
+    const plan = input && "signature" in input ? input : undefined
     const directory = session.directory()
     if (!directory || session.busy()) return warn("Wait until the session is idle.")
     if (active()) return warn("Verification is already running.")
@@ -70,12 +73,14 @@ export function useAutomaticVerification(session: Session) {
     setProblem("")
     setProgress("Discovering project checks…")
     setActive(controller)
+    let timer: ReturnType<typeof setInterval> | undefined
     try {
       const current = await projectPlan(
         client.api,
         directory,
-        AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-        workspace,
+        AbortSignal.any([signal, AbortSignal.timeout(30000)]),
+        input?.workspace,
+        input?.options,
       )
       if (signal.aborted) return
       if (!plan) {
@@ -83,6 +88,7 @@ export function useAutomaticVerification(session: Session) {
         const id = session.id()
         const lines = [
           current.directory,
+          current.seconds + "s per check · /verify stop to cancel",
           "",
           ...current.commands,
           ...current.notices,
@@ -110,9 +116,28 @@ export function useAutomaticVerification(session: Session) {
         setAfter(undefined)
       }
       const phase = previous ? "After" : "Before"
-      const results = await runProjectChecks(client.api, plan, signal, (command) =>
-        setProgress(phase + " · " + command),
-      )
+      const results = await runProjectChecks(client.api, plan, signal, (command, index) => {
+        clearInterval(timer)
+        const start = Date.now()
+        const update = () => {
+          if (!signal.aborted)
+            setProgress(
+              phase +
+                " " +
+                index +
+                "/" +
+                plan.commands.length +
+                " · " +
+                Math.floor((Date.now() - start) / 1000) +
+                "/" +
+                plan.seconds +
+                "s · " +
+                command,
+            )
+        }
+        update()
+        timer = setInterval(update, 1000)
+      })
       if (signal.aborted) return
       if (previous) {
         setMessageID(target)
@@ -123,6 +148,7 @@ export function useAutomaticVerification(session: Session) {
       setProblem("Verification incomplete. Run /verify new.")
       toast.error(error)
     } finally {
+      clearInterval(timer)
       if (active() === controller) {
         setActive(undefined)
         setProgress("")
@@ -158,12 +184,24 @@ export function useAutomaticVerification(session: Session) {
   }
   const command = (input?: string) => {
     dialog.clear()
-    const action = input?.trim()
+    const raw = input?.trim() ?? ""
+    const timeout = /(?:^|\s)--timeout\s+(\d+)$/.exec(raw)
+    const action = timeout ? raw.slice(0, timeout.index).trim() : raw
+    const seconds = timeout ? Number(timeout[1]) : undefined
+    if (action.includes("--timeout") || (seconds !== undefined && (seconds < 5 || seconds > 600)))
+      return warn("Use /verify --timeout 5 to 600 (seconds).")
     if (action === "stop" || action === "clear") return reset()
     if (action === "after") return compare()
-    if (action && action !== "new") return void run(action)
-    if (!action && snapshot() && !problem()) return show()
-    void run()
+    if (action === "smart" || action.startsWith("smart ")) {
+      const paths = action.split(/\s+/).slice(1)
+      const messages = session.messages()
+      const last = messages.findLastIndex((message) => message.type === "user")
+      const sources = paths.length ? paths : executionSummary(messages.slice(Math.max(0, last))).files
+      if (!sources.length) return warn("Specify a file, e.g. /verify smart src/parser.ts")
+      return void run({ options: { sources, seconds } })
+    }
+    if (!action && !timeout && snapshot() && !problem()) return show()
+    void run({ workspace: action && action !== "new" ? action : undefined, options: { seconds } })
   }
   const forMessage = (id: string) => (id === messageID() ? after() : undefined)
   return { progress, snapshot, after, problem, reset, command, show, compare, forMessage }
@@ -192,6 +230,7 @@ export function VerificationDock(props: { state: ReturnType<typeof useAutomaticV
       <box flexDirection="column" paddingLeft={2}>
         <text fg={color()} onMouseUp={state.show}>
           Verify · {state.snapshot()?.plan.workspace ? state.snapshot()?.plan.workspace + " · " : ""}
+          {state.snapshot()?.plan.targets.length ? "Targeted · " : ""}
           {label()}
         </text>
         <Show when={!state.progress() && state.after()}>
@@ -249,12 +288,18 @@ function VerificationReport(props: { start: Snapshot; after?: CheckResult[] }) {
       >
         <box gap={1} flexDirection="column">
           <text fg={theme.text.muted}>{props.start.plan.directory}</text>
+          <For each={props.start.plan.targets}>{(path) => <text fg={theme.text.muted}>{path}</text>}</For>
           <text fg={theme.text.base}>Before · {reportTitle(props.start.before)}</text>
           <Show
             when={props.after}
             fallback={<text fg={theme.text.muted}>Waiting for edits. Use /verify after for manual changes.</text>}
           >
-            {(results) => <text fg={theme.text.base}>After · {reportTitle(results())}</text>}
+            {(results) => (
+              <box flexDirection="column">
+                <text fg={theme.text.base}>After · {reportTitle(results())}</text>
+                <ResultTable items={results()} before={props.start.before} />
+              </box>
+            )}
           </Show>
           <For each={props.after ?? props.start.before}>{(item) => <CheckRow item={item} report />}</For>
         </box>

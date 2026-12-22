@@ -1,5 +1,6 @@
 import type { OpenCodeClient } from "@opencode/client"
 import { posix, win32 } from "node:path"
+import { relatedTests } from "./related-tests"
 import { compareChecks, Verification, type CheckResult } from "./verification"
 
 const managers = [
@@ -114,14 +115,39 @@ async function workspaceRoot(api: OpenCodeClient, directory: string, signal: Abo
   }
 }
 
-export async function projectPlan(api: OpenCodeClient, base: string, signal: AbortSignal, workspace?: string) {
-  const selected = workspace?.replaceAll("\\", "/")
-  if (selected && !selected.split("/").every((part) => /^[\w@-][\w@.-]*$/.test(part)))
-    throw new Error("Invalid workspace path.")
-  const root = selected ? await inspect(api, base, signal) : undefined
+export type CheckOptions = { sources?: string[]; seconds?: number }
+
+export async function projectPlan(
+  api: OpenCodeClient,
+  base: string,
+  signal: AbortSignal,
+  workspace?: string,
+  options: CheckOptions = {},
+) {
+  const seconds = options.seconds ?? 120
+  if (!Number.isInteger(seconds) || seconds < 5 || seconds > 600) throw new Error("Choose 5–600 seconds per command.")
+  const pathsInSession = options.sources?.map((file) =>
+    entryName(paths(base).isAbsolute(file) ? paths(base).relative(base, file) : file),
+  )
+  const requested = workspace?.replaceAll("\\", "/")
+  const valid = (path: string) => path.split("/").every((part) => /^[\w@-][\w@.-]*$/.test(part))
+  if (requested && !valid(requested)) throw new Error("Invalid workspace path.")
+  const parentInfo = workspace || pathsInSession ? await inspect(api, base, signal) : undefined
+  const first = pathsInSession?.[0]?.split("/") ?? []
+  const inferred = first
+    .slice(0, -1)
+    .map((_, i) => first.slice(0, i + 1).join("/"))
+    .findLast(
+      (name) =>
+        valid(name) &&
+        member(parentInfo?.info?.patterns ?? [], name) &&
+        pathsInSession?.every((file) => file.startsWith(name + "/")),
+    )
+  const selected = requested ?? inferred
+  const root = selected ? parentInfo : undefined
   if (selected && !member(root?.info?.patterns ?? [], selected)) throw new Error("Select a declared workspace.")
   const directory = selected ? paths(base).join(base, selected) : base
-  const { files, manifest, info, read } = await inspect(api, directory, signal)
+  const { files, manifest, info, read } = !selected && parentInfo ? parentInfo : await inspect(api, directory, signal)
   if (selected && !info) throw new Error("Workspace package.json not found.")
   const parent =
     root ??
@@ -130,11 +156,37 @@ export async function projectPlan(api: OpenCodeClient, base: string, signal: Abo
       : undefined)
   const python = await read("pyproject.toml")
   const plan = discoverChecks(files, manifest, python, parent?.info?.manager)
+  const sources = pathsInSession?.map((file) =>
+    selected && file.startsWith(selected + "/") ? file.slice(selected.length + 1) : file,
+  )
+  const bun =
+    info?.scripts &&
+    typeof info.scripts === "object" &&
+    "test" in info.scripts &&
+    typeof info.scripts.test === "string" &&
+    /^bun test(?:\s+[\w=.-]+)*$/.test(info.scripts.test) &&
+    plan.commands.includes("bun run test")
+  const related =
+    sources && (bun || plan.commands.includes("python -m pytest -q"))
+      ? await relatedTests(api, directory, sources, signal).catch(() => undefined)
+      : undefined
+  signal.throwIfAborted()
+  const command = related?.python ? "python -m pytest -q" : "bun run test"
+  const targets = related && (related.python || bun) && plan.commands.includes(command) ? related.paths : []
+  if (targets.length) {
+    plan.commands = plan.commands.map((item) =>
+      item === command ? item + " " + targets.map((path) => "./" + path).join(" ") : item,
+    )
+    plan.notices.push("Targeted tests only. Other checks are unchanged.")
+  } else if (sources) plan.notices.push("No reliable test match. Using all discovered checks.")
   return {
     ...plan,
     directory,
-    workspace,
-    signature: JSON.stringify([directory, manifest, python, parent?.manifest, plan.commands]),
+    workspace: selected,
+    targets,
+    options,
+    seconds,
+    signature: JSON.stringify([directory, manifest, python, parent?.manifest, plan.commands, seconds]),
   }
 }
 
@@ -144,17 +196,18 @@ export async function runProjectChecks(
   api: OpenCodeClient,
   plan: Plan,
   signal: AbortSignal,
-  progress: (command: string) => void,
+  progress: (command: string, index: number) => void,
 ) {
   const results: CheckResult[] = []
   const location = { directory: plan.directory }
   for (const command of plan.commands) {
     signal.throwIfAborted()
-    progress(command)
+    progress(command, results.length + 1)
     const verification = new Verification()
     const shell = api.shell
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(130_000)])
-    const { data: created } = await shell.create({ location, command, timeout: 120_000 }, { signal: deadline })
+    const timeout = plan.seconds * 1000
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeout + 10_000)])
+    const { data: created } = await shell.create({ location, command, timeout }, { signal: deadline })
     const ref = { location, id: created.id }
     try {
       let info = created
@@ -195,7 +248,12 @@ export async function runProjectChecks(
       )
       const check = verification.results(undefined, undefined, [])[0]
       if (!check) throw new Error("Unsupported verification command")
-      results.push({ ...check, command })
+      results.push({
+        ...check,
+        command,
+        timedOut: info.status === "timeout",
+        targeted: plan.targets.length > 0 && check.kind === "Tests" && command.includes(" ./"),
+      })
     } finally {
       await shell.remove(ref, { signal: AbortSignal.timeout(5000) }).catch(() => undefined)
     }

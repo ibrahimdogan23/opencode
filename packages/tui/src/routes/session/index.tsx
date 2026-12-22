@@ -1329,7 +1329,7 @@ export function Session(props: {
 
   const baseCommands = createMemo(() => [
     {
-      title: "Verify project checks before and after edits",
+      title: "Verify project checks · /verify smart [file] · --timeout <seconds>",
       id: "session.verify",
       group: "Session",
       slash: { name: "verify", arguments: true as const },

@@ -9,11 +9,14 @@ type Run = {
   prepare?: string
   outcome: Outcome | "unavailable"
   totals?: Totals
+  timedOut?: boolean
+  targeted?: boolean
   start: number
   end: number
   order: number
   exit?: number
   diagnostic?: string
+  assertion?: string
   excerpt?: string[]
   failuresByName?: string[]
 }
@@ -56,7 +59,27 @@ function outputLines(output: string) {
     .map((line) => line.trim())
 }
 
+function assertion(lines: string[]) {
+  const expected = lines.findIndex((line) => /^Expected: /.test(line))
+  const received = lines[expected + 1]
+  if (expected >= 0 && received?.startsWith("Received: ")) {
+    const pair = lines[expected] + " · " + received
+    if (safeLine(pair)) return pair.slice(0, 180)
+  }
+  const reason = lines.find((line) => /^E\s+(?:assert |AssertionError: )/.test(line) && safeLine(line))
+  return reason?.replace(/^E\s+/, "").slice(0, 180)
+}
+
 function diagnostic(lines: string[]) {
+  const frame = lines.find((line) => /^at .*\.[jt]sx?:\d+:\d+\)?$/.test(line) && safeLine(line))
+  if (frame && lines.some((line) => line.startsWith("Expected: "))) {
+    const path = frame
+      .slice(frame.lastIndexOf("(") + 1)
+      .replace(/^at /, "")
+      .replace(/\)$/, "")
+      .replaceAll("\\", "/")
+    return shortPath(path).slice(0, 180)
+  }
   for (const line of lines) {
     if (!safeLine(line)) continue
     const match = /^(.+?\.[\w]+)(\(\d+,\d+\)|:\d+(:\d+)?)(?:\s*:\s*|\s+)(.+)$/.exec(line)
@@ -103,6 +126,10 @@ export class Verification {
       prepare: workdir === undefined ? check.prepare : undefined,
       outcome: missing ? "unavailable" : data.outcome,
       diagnostic: missing ?? (data.outcome === "failed" ? diagnostic(lines) : undefined),
+      assertion:
+        data.outcome === "failed" && check.kind === "Tests" && !missing && !output.includes("-----BEGIN")
+          ? assertion(lines)
+          : undefined,
       excerpt,
       ...tests,
     })
@@ -156,7 +183,7 @@ export function compareChecks(before: Run, after: Run) {
     (before.outcome === "passed" && after.outcome === "failed") ||
     !!names?.added.length ||
     !!(failed && failed.after > failed.before)
-  return { before: before.outcome, after: after.outcome, names, failed, regression }
+  return { before: before.outcome, after: after.outcome, names, failed, regression, priorTotals: before.totals }
 }
 
 export type CheckResult = ReturnType<Verification["results"]>[number]
