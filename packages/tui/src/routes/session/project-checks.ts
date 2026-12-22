@@ -1,7 +1,8 @@
 import type { OpenCodeClient } from "@opencode/client"
+import { createHash } from "node:crypto"
 import { posix, win32 } from "node:path"
 import { relatedTests } from "./related-tests"
-import { compareChecks, Verification, type CheckResult } from "./verification"
+import { compareChecks, directCheck, Verification, type CheckResult } from "./verification"
 
 const managers = [
   ["bun", "bun.lock", "bun.lockb"],
@@ -115,7 +116,7 @@ async function workspaceRoot(api: OpenCodeClient, directory: string, signal: Abo
   }
 }
 
-export type CheckOptions = { sources?: string[]; seconds?: number }
+export type CheckOptions = { sources?: string[]; seconds?: number; full?: boolean }
 
 export async function projectPlan(
   api: OpenCodeClient,
@@ -126,9 +127,9 @@ export async function projectPlan(
 ) {
   const seconds = options.seconds ?? 120
   if (!Number.isInteger(seconds) || seconds < 5 || seconds > 600) throw new Error("Choose 5–600 seconds per command.")
-  const pathsInSession = options.sources?.map((file) =>
-    entryName(paths(base).isAbsolute(file) ? paths(base).relative(base, file) : file),
-  )
+  const pathsInSession = options.full
+    ? undefined
+    : options.sources?.map((file) => entryName(paths(base).isAbsolute(file) ? paths(base).relative(base, file) : file))
   const requested = workspace?.replaceAll("\\", "/")
   const valid = (path: string) => path.split("/").every((part) => /^[\w@-][\w@.-]*$/.test(part))
   if (requested && !valid(requested)) throw new Error("Invalid workspace path.")
@@ -156,6 +157,7 @@ export async function projectPlan(
       : undefined)
   const python = await read("pyproject.toml")
   const plan = discoverChecks(files, manifest, python, parent?.info?.manager)
+  if (options.full) plan.commands = plan.commands.filter((item) => directCheck(item)?.kind === "Tests")
   const sources = pathsInSession?.map((file) =>
     selected && file.startsWith(selected + "/") ? file.slice(selected.length + 1) : file,
   )
@@ -173,24 +175,47 @@ export async function projectPlan(
   signal.throwIfAborted()
   const command = related?.python ? "python -m pytest -q" : "bun run test"
   const targets = related && (related.python || bun) && plan.commands.includes(command) ? related.paths : []
+  const reasons = targets.length && related ? related.reasons : []
   if (targets.length) {
     plan.commands = plan.commands.map((item) =>
       item === command ? item + " " + targets.map((path) => "./" + path).join(" ") : item,
     )
     plan.notices.push("Targeted tests only. Other checks are unchanged.")
-  } else if (sources) plan.notices.push("No reliable test match. Using all discovered checks.")
+  } else if (sources) {
+    const reason =
+      bun || plan.commands.includes("python -m pytest -q")
+        ? "No reliable test match. Using all discovered checks."
+        : "Targeting supports direct Bun tests and pytest. Using all discovered checks."
+    plan.notices.push(reason)
+    reasons.push(reason)
+  }
   return {
     ...plan,
     directory,
     workspace: selected,
     targets,
+    reasons,
+    targetedCommand: targets.length ? command : undefined,
     options,
     seconds,
-    signature: JSON.stringify([directory, manifest, python, parent?.manifest, plan.commands, seconds]),
+    signature: JSON.stringify([directory, manifest, python, parent?.manifest, plan.commands, seconds, options.full]),
   }
 }
 
 export type Plan = Awaited<ReturnType<typeof projectPlan>>
+
+// Only read the bounded list of selected tests after approval. Never keep their contents in the report.
+export async function selectedTests(api: OpenCodeClient, plan: Plan, signal: AbortSignal) {
+  const files = new Map<string, string>()
+  for (const path of plan.targets) {
+    const data = await api.file
+      .read({ location: { directory: plan.directory }, path }, { signal })
+      .catch(() => undefined)
+    signal.throwIfAborted()
+    if (data) files.set(path, createHash("sha256").update(data).digest("hex"))
+  }
+  return files
+}
 
 export async function runProjectChecks(
   api: OpenCodeClient,
@@ -252,7 +277,8 @@ export async function runProjectChecks(
         ...check,
         command,
         timedOut: info.status === "timeout",
-        targeted: plan.targets.length > 0 && check.kind === "Tests" && command.includes(" ./"),
+        full: plan.options.full,
+        targeted: !!plan.targetedCommand && command.startsWith(plan.targetedCommand + " ./"),
       })
     } finally {
       await shell.remove(ref, { signal: AbortSignal.timeout(5000) }).catch(() => undefined)

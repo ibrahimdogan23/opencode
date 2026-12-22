@@ -9,11 +9,19 @@ import { DialogConfirm } from "../../ui/dialog-confirm"
 import { useToast } from "../../ui/toast"
 import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { executionSummary } from "./execution-summary"
-import { CheckDetails, resultTitle } from "./execution-summary-view"
-import { compareProjectChecks, projectPlan, runProjectChecks, type Plan, type CheckOptions } from "./project-checks"
+import { CheckDetails, resultTitle, TestWarnings } from "./execution-summary-view"
+import {
+  compareProjectChecks,
+  projectPlan,
+  runProjectChecks,
+  selectedTests,
+  type Plan,
+  type CheckOptions,
+} from "./project-checks"
+import { integrityWarnings, testEdits } from "./test-integrity"
 import type { CheckResult } from "./verification"
 
-type Snapshot = { plan: Plan; before: CheckResult[]; boundary?: string }
+type Snapshot = { plan: Plan; before: CheckResult[]; boundary?: string; tests: Map<string, string> }
 type Session = {
   id: () => string
   directory: () => string | undefined
@@ -22,6 +30,15 @@ type Session = {
 }
 
 function reportTitle(checks: CheckResult[]) {
+  const counts = checks.length === 1 && checks[0].full && checks[0].totals
+  if (counts)
+    return [
+      counts.passed + " passed",
+      counts.failed && counts.failed + " failed",
+      counts.skipped && counts.skipped + " skipped",
+    ]
+      .filter(Boolean)
+      .join(" · ")
   const passed = checks.filter((item) => item.outcome === "passed").length
   const failed = checks.filter((item) => item.outcome === "failed").length
   const unavailable = checks.filter((item) => item.outcome === "unavailable").length
@@ -44,6 +61,10 @@ export function useAutomaticVerification(session: Session) {
   const [progress, setProgress] = createSignal("")
   const [snapshot, setSnapshot] = createSignal<Snapshot>()
   const [after, setAfter] = createSignal<CheckResult[]>()
+  const [full, setFull] = createSignal<CheckResult[]>()
+  const [edits, setEdits] = createSignal<string[]>([])
+  const warnings = createMemo(() => integrityWarnings(after() ?? [], edits()))
+  const [runningFull, setRunningFull] = createSignal(false)
   const [messageID, setMessageID] = createSignal<string>()
   const [problem, setProblem] = createSignal("")
   const reset = () => {
@@ -52,8 +73,18 @@ export function useAutomaticVerification(session: Session) {
     setProgress("")
     setSnapshot(undefined)
     setAfter(undefined)
+    setFull(undefined)
+    setEdits([])
+    setRunningFull(false)
     setMessageID(undefined)
     setProblem("")
+  }
+  const stop = () => {
+    if (!runningFull()) return reset()
+    active()?.abort()
+    setActive(undefined)
+    setRunningFull(false)
+    setProgress("")
   }
   onCleanup(reset)
   const identity = createMemo(() => JSON.stringify([session.id(), session.directory()]))
@@ -63,28 +94,32 @@ export function useAutomaticVerification(session: Session) {
     input?: Plan | { workspace?: string; options: CheckOptions },
     previous?: Snapshot,
     target?: string,
+    changes: string[] = [],
   ) => {
     const plan = input && "signature" in input ? input : undefined
+    const standalone = !!input?.options.full
+    const original = snapshot()
     const directory = session.directory()
     if (!directory || session.busy()) return warn("Wait until the session is idle.")
     if (active()) return warn("Verification is already running.")
     const controller = new AbortController()
     const signal = controller.signal
     setProblem("")
+    setRunningFull(standalone)
     setProgress("Discovering project checks…")
     setActive(controller)
     let timer: ReturnType<typeof setInterval> | undefined
     try {
-      const current = await projectPlan(
-        client.api,
-        directory,
-        AbortSignal.any([signal, AbortSignal.timeout(30000)]),
-        input?.workspace,
-        input?.options,
-      )
+      const discovery = AbortSignal.any([signal, AbortSignal.timeout(30000)])
+      const current = await projectPlan(client.api, directory, discovery, input?.workspace, input?.options)
       if (signal.aborted) return
       if (!plan) {
-        if (!current.commands.length) return warn(current.notices[0] ?? "No supported checks found in this directory.")
+        if (!current.commands.length)
+          return warn(
+            standalone
+              ? "No test commands found."
+              : (current.notices[0] ?? "No supported checks found in this directory."),
+          )
         const id = session.id()
         const lines = [
           current.directory,
@@ -92,30 +127,45 @@ export function useAutomaticVerification(session: Session) {
           "",
           ...current.commands,
           ...current.notices,
+          ...(current.targets.length ? current.reasons.slice(0, 2) : []),
+          ...(current.reasons.length > 2 ? ["More matches in Details."] : []),
           "",
-          "Run project code now and once after the next edited turn. Only approve a trusted project. For manual edits use /verify after.",
+          standalone
+            ? "Run once on the current code. No full baseline. Only approve a trusted project."
+            : "Run project code now and once after the next edited turn. Only approve a trusted project. For manual edits use /verify after.",
         ]
         dialog.replace(() => (
           <DialogConfirm
-            title="Verify this project?"
+            title={standalone ? "Run full tests?" : "Verify this project?"}
             message={lines.join("\n")}
-            label={{ confirm: "Run checks" }}
+            label={{ confirm: standalone ? "Run full tests" : "Run checks" }}
             onConfirm={() => {
-              if (id === session.id() && directory === session.directory()) void run(current)
+              if (id === session.id() && directory === session.directory() && original === snapshot()) void run(current)
             }}
           />
         ))
         return
       }
       if (current.signature !== plan.signature) {
-        setProblem("Project configuration changed. Run /verify new.")
+        const changed = current.targets.join() !== plan.targets.join()
+        const message = changed
+          ? "Test selection changed. Run /verify new."
+          : "Project configuration changed. Run /verify new."
+        if (standalone) return warn(message)
+        setProblem(message)
         return
       }
-      if (!previous) {
+      if (!previous && !standalone) {
         setSnapshot(undefined)
         setAfter(undefined)
+        setFull(undefined)
+        setEdits([])
+        setMessageID(undefined)
       }
-      const phase = previous ? "After" : "Before"
+      const tests = await selectedTests(client.api, plan, discovery)
+      if (signal.aborted) return
+      if (standalone) setFull(undefined)
+      const phase = standalone ? "Full tests" : previous ? "After" : "Before"
       const results = await runProjectChecks(client.api, plan, signal, (command, index) => {
         clearInterval(timer)
         const start = Date.now()
@@ -139,17 +189,31 @@ export function useAutomaticVerification(session: Session) {
         timer = setInterval(update, 1000)
       })
       if (signal.aborted) return
+      if (standalone) {
+        setFull(results)
+        return
+      }
       if (previous) {
+        const review = [...changes]
+        for (const path of plan.targets) {
+          if (!tests.has(path) || !previous.tests.has(path)) {
+            review.push("Could not compare test file · " + path)
+          } else if (tests.get(path) !== previous.tests.get(path) && !changes.some((change) => change.endsWith(path))) {
+            review.push("Test file modified · " + path)
+          }
+        }
+        setEdits(review)
         setMessageID(target)
         setAfter(compareProjectChecks(previous.before, results))
-      } else setSnapshot({ plan, before: results, boundary: session.messages().at(-1)?.id })
+      } else setSnapshot({ plan, before: results, boundary: session.messages().at(-1)?.id, tests })
     } catch (error) {
       if (signal.aborted) return
-      setProblem("Verification incomplete. Run /verify new.")
+      if (!standalone) setProblem("Verification incomplete. Run /verify new.")
       toast.error(error)
     } finally {
       clearInterval(timer)
       if (active() === controller) {
+        setRunningFull(false)
         setActive(undefined)
         setProgress("")
       }
@@ -170,12 +234,32 @@ export function useAutomaticVerification(session: Session) {
     const index = start.boundary ? messages.findIndex((item) => item.id === start.boundary) : -1
     if (start.boundary && index < 0) return
     const changes = messages.slice(index + 1).filter((item) => item.type === "assistant")
-    if (executionSummary(changes).edited) void run(start.plan, start, changes.at(-1)?.id)
+    const summary = executionSummary(changes)
+    if (summary.edited) void run(start.plan, start, changes.at(-1)?.id, testEdits(summary.details))
   })
+  const canRunFull = () => !!snapshot()?.plan.targets.length && !!after() && !problem() && !active()
+  const runFull = (seconds?: number) => {
+    const start = snapshot()
+    if (!start || !canRunFull()) return warn("Finish a targeted comparison with /verify smart first.")
+    dialog.clear()
+    void run({ workspace: start.plan.workspace, options: { full: true, seconds: seconds ?? start.plan.seconds } })
+  }
   const show = () => {
     const start = snapshot()
     if (!start) return
-    dialog.replace(() => <VerificationReport start={start} after={after()} />, undefined, { size: "large" })
+    dialog.replace(
+      () => (
+        <VerificationReport
+          start={start}
+          after={after()}
+          warnings={warnings()}
+          full={full()}
+          runFull={canRunFull() ? runFull : undefined}
+        />
+      ),
+      undefined,
+      { size: "large" },
+    )
   }
   const compare = () => {
     const start = snapshot()
@@ -190,7 +274,9 @@ export function useAutomaticVerification(session: Session) {
     const seconds = timeout ? Number(timeout[1]) : undefined
     if (action.includes("--timeout") || (seconds !== undefined && (seconds < 5 || seconds > 600)))
       return warn("Use /verify --timeout 5 to 600 (seconds).")
-    if (action === "stop" || action === "clear") return reset()
+    if (action === "stop") return stop()
+    if (action === "clear") return reset()
+    if (action === "full") return runFull(seconds)
     if (action === "after") return compare()
     if (action === "smart" || action.startsWith("smart ")) {
       const paths = action.split(/\s+/).slice(1)
@@ -203,8 +289,23 @@ export function useAutomaticVerification(session: Session) {
     if (!action && !timeout && snapshot() && !problem()) return show()
     void run({ workspace: action && action !== "new" ? action : undefined, options: { seconds } })
   }
-  const forMessage = (id: string) => (id === messageID() ? after() : undefined)
-  return { progress, snapshot, after, problem, reset, command, show, compare, forMessage }
+  const combined = createMemo(() => [...(after() ?? []), ...(full() ?? [])])
+  const forMessage = (id: string) => (id === messageID() ? combined() : undefined)
+  return {
+    progress,
+    snapshot,
+    after,
+    full,
+    warnings,
+    problem,
+    stop,
+    command,
+    show,
+    compare,
+    forMessage,
+    runFull,
+    canRunFull,
+  }
 }
 
 export function VerificationDock(props: { state: ReturnType<typeof useAutomaticVerification> }) {
@@ -213,9 +314,13 @@ export function VerificationDock(props: { state: ReturnType<typeof useAutomaticV
   const color = () => {
     if (state.problem()) return theme.text.feedback.warning.base
     if (state.progress()) return theme.text.base
-    const checks = state.after() ?? state.snapshot()?.before ?? []
+    const checks = [...(state.after() ?? state.snapshot()?.before ?? []), ...(state.full() ?? [])]
     if (checks.some((check) => check.outcome === "failed")) return theme.text.feedback.error.base
-    if (checks.some((check) => check.outcome !== "passed" || check.targeted)) return theme.text.feedback.warning.base
+    if (
+      state.warnings().length ||
+      checks.some((check) => check.outcome !== "passed" || (check.targeted && !state.full()))
+    )
+      return theme.text.feedback.warning.base
     return theme.text.feedback.success.base
   }
   const label = () => {
@@ -247,6 +352,19 @@ export function VerificationDock(props: { state: ReturnType<typeof useAutomaticV
             </For>
           )}
         </Show>
+        <Show when={!state.progress() && state.warnings().length}>
+          <text fg={theme.text.feedback.warning.base}>
+            {state.warnings()[0]}
+            {state.warnings().length > 1 ? " · +" + (state.warnings().length - 1) + " more" : ""}
+          </text>
+        </Show>
+        <Show when={!state.progress() && state.full()}>
+          {(results) => (
+            <text fg={color()} onMouseUp={state.show}>
+              Full tests · {reportTitle(results())} · current code only
+            </text>
+          )}
+        </Show>
         <box flexDirection="row" gap={2} flexWrap="wrap">
           <Show when={state.snapshot() && !state.progress()}>
             <text fg={theme.text.action.primary.focused} onMouseUp={state.show}>
@@ -257,8 +375,13 @@ export function VerificationDock(props: { state: ReturnType<typeof useAutomaticV
                 [Run after]
               </text>
             </Show>
+            <Show when={state.canRunFull()}>
+              <text fg={theme.text.action.primary.focused} onMouseUp={() => state.runFull()}>
+                [Run full tests]
+              </text>
+            </Show>
           </Show>
-          <text fg={theme.text.muted} onMouseUp={state.reset}>
+          <text fg={theme.text.muted} onMouseUp={state.stop}>
             {state.progress() ? "[Stop]" : "[Clear]"}
           </text>
         </box>
@@ -267,7 +390,13 @@ export function VerificationDock(props: { state: ReturnType<typeof useAutomaticV
   )
 }
 
-function VerificationReport(props: { start: Snapshot; after?: CheckResult[] }) {
+function VerificationReport(props: {
+  start: Snapshot
+  after?: CheckResult[]
+  warnings: string[]
+  full?: CheckResult[]
+  runFull?: () => void
+}) {
   const theme = useTheme().surface("dialog")
   const dimensions = useTerminalDimensions()
   let scroll: ScrollBoxRenderable | undefined
@@ -289,24 +418,47 @@ function VerificationReport(props: { start: Snapshot; after?: CheckResult[] }) {
         <box gap={1} flexDirection="column">
           <box flexDirection="column">
             <text fg={theme.text.base}>
-              <b>{props.after ? resultTitle(props.after) : "Baseline · " + reportTitle(props.start.before)}</b>
+              <b>
+                {props.after
+                  ? resultTitle([...props.after, ...(props.full ?? [])], false, 0, props.warnings.length)
+                  : "Baseline · " + reportTitle(props.start.before)}
+              </b>
             </text>
             <Show when={!props.after}>
               <text fg={theme.text.muted}>Waiting for edits. Use /verify after for manual changes.</text>
             </Show>
           </box>
+          <TestWarnings warnings={props.warnings} />
           <CheckDetails
             items={props.after ?? props.start.before}
             before={props.after ? props.start.before : undefined}
             baseline={!props.after}
+            fullShown={!!props.full}
             report
           />
+          <Show when={props.full}>
+            {(results) => <CheckDetails items={results()} report source="Full tests · current code only" />}
+          </Show>
+          <Show when={props.runFull}>
+            <text fg={theme.text.action.primary.focused} onMouseUp={() => props.runFull?.()}>
+              [Run full tests] /verify full
+            </text>
+          </Show>
+          <Show when={props.start.plan.reasons.length}>
+            <box flexDirection="column">
+              <text fg={theme.text.muted}>
+                <b>WHY THESE TESTS</b>
+              </text>
+              <For each={props.start.plan.reasons}>{(reason) => <text fg={theme.text.base}>{reason}</text>}</For>
+            </box>
+          </Show>
           <box flexDirection="column">
             <text fg={theme.text.muted}>
               <b>CHECK SCOPE</b>
             </text>
             <text fg={theme.text.base}>{props.start.plan.directory}</text>
             <For each={props.start.plan.commands}>{(command) => <text fg={theme.text.muted}>{command}</text>}</For>
+            <For each={props.full}>{(item) => <text fg={theme.text.muted}>Full · {item.command}</text>}</For>
           </box>
         </box>
       </scrollbox>

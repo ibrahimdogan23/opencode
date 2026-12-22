@@ -11,6 +11,7 @@ type Run = {
   totals?: Totals
   timedOut?: boolean
   targeted?: boolean
+  full?: boolean
   start: number
   end: number
   order: number
@@ -204,6 +205,6 @@ export function verificationLabel(checks: CheckResult[], unverified: boolean, is
   if (unverified) return "Tests unverified"
   if (issues) return "Review tool errors"
   if (!checks.length) return "Not verified"
-  if (checks.some((item) => item.targeted)) return "Targeted checks passed"
+  if (checks.some((item) => item.targeted) && !checks.some((item) => item.full)) return "Targeted checks passed"
   return (checks.length === 1 ? checks[0].kind : "Checks") + " passed"
 }

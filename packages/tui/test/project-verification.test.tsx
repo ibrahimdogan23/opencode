@@ -4,6 +4,7 @@ import { createApi, createFetch, directory, json } from "./fixture/tui-client"
 import { discoverChecks, projectPlan } from "../src/routes/session/project-checks"
 import { compareChecks, Verification, verificationLabel } from "../src/routes/session/verification"
 import { relatedName } from "../src/routes/session/related-tests"
+import { integrityWarnings, testEdits } from "../src/routes/session/test-integrity"
 
 test("uses declared managers over lock files and runs only recognized scripts", () => {
   const manifest = JSON.stringify({
@@ -181,6 +182,9 @@ test("resolves smart scope across imports and falls back when a target is missin
   const create = (sources: string[], seconds = 120) =>
     projectPlan(api, directory, signal, undefined, { sources, seconds })
   const plan = await create(["src/token.ts"])
+  expect(plan.reasons).toEqual(["test/parser.test.ts · src/parser.ts imports src/token.ts"])
+  expect((await create(["src/parser.ts"])).reasons).toEqual(["test/parser.test.ts · filename matches src/parser.ts"])
+  expect((await create(["src/parser.ts", "src/other.ts"])).reasons[0]).toContain("No reliable test match")
   expect(plan.commands).toEqual(["bun run test ./test/parser.test.ts", "bun run lint"])
   expect((await create(["src/token.ts"], 300)).signature).not.toBe(plan.signature)
   expect((await create(["src/parser.ts", "src/other.ts"])).commands).toEqual(["bun run test", "bun run lint"])
@@ -218,11 +222,12 @@ const session = {
   time: { created: 0, updated: 0 },
 }
 
-function render(outputs?: string[], smart = false) {
+function render(outputs?: string[], smart = false, exits?: number[]) {
   const calls: string[] = []
   const files = ["package.json", smart ? "bun.lock" : "package-lock.json"]
   const config = { scripts: { test: smart ? "bun test" : "node test.js", build: "tsc" } }
   const limits: number[] = []
+  const target = { content: "test('parser', () => {})", present: true }
   const app = createAppFixture({
     args: { sessionID },
     height: 44,
@@ -231,7 +236,9 @@ function render(outputs?: string[], smart = false) {
       const path = url.pathname
       if (path === "/api/fs/list") return json({ location, data: files.map((path) => ({ path, type: "file" })) })
       if (path === "/api/fs/read/package.json") return new Response(JSON.stringify(config))
-      if (path === "/api/fs/find") return json({ location, data: [{ path: "test/parser.test.ts", type: "file" }] })
+      if (path === "/api/fs/find")
+        return json({ location, data: target.present ? [{ path: "test/parser.test.ts", type: "file" }] : [] })
+      if (decodeURIComponent(path) === "/api/fs/read/test/parser.test.ts") return new Response(target.content)
       if (path === "/api/session") return json({ data: [session], cursor: {} })
       if (path === "/api/session/" + sessionID) return json({ data: session })
       if (path.startsWith("/api/session/" + sessionID + "/")) return json({ data: [], cursor: {} })
@@ -239,7 +246,9 @@ function render(outputs?: string[], smart = false) {
         const body = await request.json()
         calls.push(body.command)
         limits.push(body.timeout)
-        const exit = outputs ? Number(!!outputs[calls.length - 1]) : calls.length === 1 || calls.length === 4 ? 1 : 0
+        const exit =
+          exits?.[calls.length - 1] ??
+          (outputs ? Number(!!outputs[calls.length - 1]) : calls.length === 1 || calls.length === 4 ? 1 : 0)
         return json({
           location,
           data: { id: "sh_" + calls.length, status: "exited", exit, time: { started: 1, completed: 2 } },
@@ -257,7 +266,7 @@ function render(outputs?: string[], smart = false) {
       if (path === "/api/model") return json({ location, data: [{ ...model, name: "Model", variants: [] }] })
     },
   })
-  return { app, calls, config, limits }
+  return { app, calls, config, limits, target }
 }
 
 type Setup = Awaited<ReturnType<typeof createAppFixture>>
@@ -353,7 +362,7 @@ test("does not run modified package scripts against an approved baseline", async
   expect(calls.length).toBe(2)
 })
 
-function emitEdit(setup: Setup) {
+function emitEdit(setup: Setup, path = "src/a.ts") {
   const assistantMessageID = "msg_verify"
   const step = { sessionID, assistantMessageID }
   const tool = { ...step, id: "call_a" }
@@ -368,7 +377,7 @@ function emitEdit(setup: Setup) {
   setup.events.emit({
     ...event(4),
     type: "session.tool.called",
-    data: { ...tool, input: { path: "src/a.ts" }, executed: false },
+    data: { ...tool, input: { path }, executed: false },
   })
   setup.events.emit({
     ...event(5),
@@ -434,4 +443,121 @@ test("clearing a baseline prevents an accidental after run", async () => {
   await slash(setup, "/verify after")
   await setup.waitForFrame((frame) => frame.includes("Start a new baseline"))
   expect(calls.length).toBe(2)
+})
+
+test("distinguishes smaller totals from increased skips and ignores missing, stale and unrelated evidence", () => {
+  const before = result("1 failed, 99 passed in 0.2s")
+  const after = result("99 passed in 0.1s", 0)
+  const skipped = result("99 passed, 1 skipped in 0.1s", 0)
+  const fewer = { ...after, comparison: compareChecks(before, after) }
+  expect(integrityWarnings([fewer])).toEqual(["Fewer tests reported · 100 → 99"])
+  expect(integrityWarnings([{ ...skipped, comparison: compareChecks(before, skipped) }])).toEqual([
+    "More tests skipped · 0 → 1",
+  ])
+  expect(
+    integrityWarnings([after, { ...fewer, stale: true }, { ...fewer, timedOut: true }, { ...fewer, kind: "Build" }]),
+  ).toEqual([])
+  expect(
+    testEdits([
+      { path: "test/parser.spec.tsx", status: "modified" },
+      { path: "tests\\test_api.py", status: "deleted" },
+      { path: "tests/readme.md", status: "modified" },
+      { path: "test_api.py", status: "added" },
+      { path: "src/contest.ts", status: "written" },
+    ]),
+  ).toEqual(["Test file modified · test/parser.spec.tsx", "Test file deleted · tests/test_api.py"])
+})
+
+async function targeted(setup: Setup) {
+  await setup.waitForFrame((frame) => frame.includes("Local checks"), { maxPasses: 150 })
+  await slash(setup, "/verify smart src/parser.ts --timeout 90")
+  await setup.waitForFrame((frame) => frame.includes("filename matches src/parser.ts"), { maxPasses: 150 })
+  setup.mockInput.pressEnter()
+  await setup.waitForFrame((frame) => frame.includes("Targeted · Before"), { maxPasses: 150 })
+}
+
+test("shows reduced scope and manual test edits, then runs full tests only after separate approval", async () => {
+  const { app, calls, target, limits } = render(
+    [
+      "(fail) parser\n99 pass\n1 fail\nRan 100 tests across 1 file.",
+      "",
+      "99 pass\n0 fail\nRan 99 tests across 1 file.",
+      "",
+      "(fail) other\n110 pass\n1 fail\nRan 111 tests across 2 files.",
+    ],
+    true,
+    [1, 0, 0, 0, 1],
+  )
+  await using setup = await app
+  await targeted(setup)
+  target.content = "test('different', () => {})"
+  await slash(setup, "/verify after")
+  const dock = await setup.waitForFrame((frame) => frame.includes("[Run full tests]"), { maxPasses: 150 })
+  expect(dock).toContain("100 → 99")
+  const lines = dock.split("\n")
+  const index = lines.findIndex((line) => line.includes("[Run full tests]"))
+  await setup.mockMouse.click(lines[index].indexOf("[Run full tests]") + 2, index)
+  const confirm = await setup.waitForFrame((frame) => frame.includes("Run full tests?"), { maxPasses: 150 })
+  expect(confirm).toContain("90s per check")
+  expect(confirm).not.toContain("bun run build")
+  expect(calls).toHaveLength(4)
+  setup.mockInput.pressEscape()
+  await setup.waitForFrame((frame) => !frame.includes("Run full tests?"))
+  expect(calls).toHaveLength(4)
+  await slash(setup, "/verify")
+  const report = await setup.waitForFrame((frame) => frame.includes("Project verification"))
+  expect(report).toContain("Passed · review test changes")
+  expect(report).toContain("Test file modified · test/parser.test.ts")
+  expect(report).toContain("WHY THESE TESTS")
+  setup.mockInput.pressEscape()
+  await setup.waitForFrame((frame) => !frame.includes("Project verification"))
+  await slash(setup, "/verify full --timeout 150")
+  await setup.waitForFrame((frame) => frame.includes("Run full tests?"))
+  setup.mockInput.pressEnter()
+  await setup.waitForFrame((frame) => frame.includes("Full tests · 110 passed · 1 failed"), { maxPasses: 150 })
+  expect(calls).toHaveLength(5)
+  expect(calls[4]).toBe("bun run test")
+  expect(limits[4]).toBe(150000)
+  await slash(setup, "/verify")
+  const final = await setup.waitForFrame((frame) => frame.includes("Project verification"))
+  expect(final).toContain("Full tests · current code only")
+  expect(final).toContain("Full tests failed")
+  expect(final).toMatch(/Tests +99\/100 +99\/99/)
+  expect(final).not.toContain("full suite unchecked")
+  expect(final).not.toContain("New failure")
+})
+
+test("blocks a changed selection before executing another check", async () => {
+  const { app, calls, target } = render([], true)
+  await using setup = await app
+  await targeted(setup)
+  target.present = false
+  await slash(setup, "/verify after")
+  await setup.waitForFrame((frame) => frame.includes("Test selection changed"), { maxPasses: 150 })
+  expect(calls).toHaveLength(2)
+})
+
+test("revalidates the approved full command and retains the targeted results", async () => {
+  const { app, calls, config } = render([], true)
+  await using setup = await app
+  await targeted(setup)
+  await slash(setup, "/verify after")
+  await setup.waitForFrame((frame) => frame.includes("[Run full tests]"), { maxPasses: 150 })
+  await slash(setup, "/verify full")
+  await setup.waitForFrame((frame) => frame.includes("Run full tests?"))
+  config.scripts.test = "bun replacement.js"
+  setup.mockInput.pressEnter()
+  const frame = await setup.waitForFrame((frame) => frame.includes("Project configuration changed"), { maxPasses: 150 })
+  expect(frame).toContain("Targeted · After")
+  expect(calls).toHaveLength(4)
+})
+
+test("flags edits to test files in an otherwise passing agent turn", async () => {
+  const { app, calls } = render(["", "", "", ""], false, [1, 0, 0, 0])
+  await using setup = await app
+  await baseline(setup, calls)
+  emitEdit(setup, "src/a.test.ts")
+  const frame = await setup.waitForFrame((frame) => frame.includes("After · 2 passed"), { maxPasses: 150 })
+  expect(frame).toContain("Passed · review test changes")
+  expect(frame).toContain("Test file modified · src/a.test.ts")
 })

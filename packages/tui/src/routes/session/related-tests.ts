@@ -23,13 +23,17 @@ export async function relatedTests(api: OpenCodeClient, directory: string, files
   const python = files.every((file) => file.endsWith(".py"))
   if (!python && !files.every((file) => /\.[cm]?[jt]sx?$/.test(file))) return
   const find = async (name: string) => {
-    const query = python ? "test_" + name : name
-    const result = await api.file.find({ location, query, type: "file", limit: 50 }, { signal })
-    return result.data
+    const queries = python ? ["test_" + name, name + "_test"] : [name]
+    const results = await Promise.all(
+      queries.map((query) => api.file.find({ location, query, type: "file", limit: 50 }, { signal })),
+    )
+    return results
+      .flatMap((result) => result.data)
       .map((entry) => entry.path.replaceAll("\\", "/"))
       .filter((path) => relatedName(path, name, python))
   }
   const matches = new Set<string>()
+  const reasons = new Set<string>()
   for (const file of files) {
     const leaf = posix.basename(file)
     const stem = leaf.replace(/(?:\.(?:test|spec))?\.[^.]+$/, "")
@@ -40,7 +44,11 @@ export async function relatedTests(api: OpenCodeClient, directory: string, files
         : stem
     const direct = await find(name)
     if (direct.length) {
-      for (const path of direct) matches.add(path)
+      for (const path of direct) {
+        matches.add(path)
+        const why = !python && stem === "index" ? "package name for " : "filename matches "
+        reasons.add(path + " · " + why + file)
+      }
       continue
     }
     // A module without its own test may be covered through a sibling that imports it.
@@ -64,13 +72,17 @@ export async function relatedTests(api: OpenCodeClient, directory: string, files
           const code = new TextDecoder().decode(data.subarray(0, 64000))
           const imports = [...code.matchAll(/\bfrom\s+["']\.\/([\w-]+)(?:\.[jt]sx?)?["']/g)]
           if (!imports.some((match) => match[1] === stem)) return []
-          return find(posix.parse(path).name)
+          const tests = await find(posix.parse(path).name)
+          return tests.map((test) => ({ test, via: path }))
         }),
       )
-      for (const path of group.flat()) matches.add(path)
+      for (const { test, via } of group.flat()) {
+        matches.add(test)
+        reasons.add(test + " · " + via + " imports " + file)
+      }
     }
     if (!matches.size) return
   }
   if (matches.size > 8) return
-  return { python, paths: [...matches].sort() }
+  return { python, paths: [...matches].sort(), reasons: [...reasons].sort() }
 }

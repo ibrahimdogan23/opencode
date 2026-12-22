@@ -9,6 +9,7 @@ import { useTheme } from "../../context/theme"
 import { stringWidth } from "../../util/string-width"
 import { shortPath } from "./change-summary"
 import { executionSummary } from "./execution-summary"
+import { integrityWarnings, testEdits } from "./test-integrity"
 
 const labels = { added: "Added", deleted: "Deleted", modified: "Modified", written: "Written" }
 
@@ -25,9 +26,10 @@ function checkColor(theme: ReturnType<typeof useTheme>, item: CheckResult) {
   return theme.text.feedback.warning.base
 }
 
-export function resultTitle(items: CheckResult[], unverified = false, issues = 0) {
+export function resultTitle(items: CheckResult[], unverified = false, issues = 0, warnings = 0) {
   const failures = items.filter((item) => item.outcome === "failed" && !item.stale)
   const changed = failures.filter((item) => item.comparison?.regression)
+  if (failures.length && failures.every((item) => item.full)) return "Full tests failed"
   if (changed.length === 1 && failures.length === 1) {
     const item = changed[0]
     const count = item.comparison?.names?.added.length
@@ -38,10 +40,29 @@ export function resultTitle(items: CheckResult[], unverified = false, issues = 0
   if (failures.length === 1 && failures[0].comparison?.before === "failed") return failures[0].kind + " still failing"
   if (items.some((item) => item.totals && !item.totals.passed && !item.totals.failed) && !failures.length)
     return "No tests ran"
+  if (
+    warnings &&
+    !unverified &&
+    !issues &&
+    items.length &&
+    items.every((item) => !item.stale && item.outcome === "passed")
+  )
+    return "Passed · review test changes"
   return verificationLabel(items, unverified, issues)
 }
 
-function ResultTable(props: { items: CheckResult[]; before?: CheckResult[]; baseline?: boolean }) {
+export function TestWarnings(props: { warnings: string[] }) {
+  const theme = useTheme()
+  return (
+    <Show when={props.warnings.length}>
+      <box flexDirection="column">
+        <For each={props.warnings}>{(message) => <text fg={theme.text.feedback.warning.base}>{message}</text>}</For>
+      </box>
+    </Show>
+  )
+}
+
+function ResultTable(props: { items: CheckResult[]; before?: CheckResult[]; baseline?: boolean; fullShown?: boolean }) {
   const theme = useTheme()
   const compare = () => !!props.before || props.items.some((item) => item.comparison)
   const prior = (item: CheckResult) => {
@@ -59,7 +80,7 @@ function ResultTable(props: { items: CheckResult[]; before?: CheckResult[]; base
       <For each={props.items}>
         {(item) => (
           <text fg={theme.text.base}>
-            {item.kind.padEnd(12) + (compare() ? prior(item).padEnd(13) : "")}
+            {(item.full ? "Full tests" : item.kind).padEnd(12) + (compare() ? prior(item).padEnd(13) : "")}
             <span style={{ fg: checkColor(theme, item) }}>
               {item.stale ? "outdated" : item.timedOut ? "timeout" : score(item.outcome, item.totals)}
             </span>
@@ -67,7 +88,11 @@ function ResultTable(props: { items: CheckResult[]; before?: CheckResult[]; base
         )}
       </For>
       <Show when={props.items.some((item) => item.targeted)}>
-        <text fg={theme.text.feedback.warning.base}>Targeted tests · full suite unchecked</text>
+        <text fg={theme.text.feedback.warning.base}>
+          {props.fullShown || props.items.some((item) => item.full)
+            ? "Targeted comparison · full tests run separately"
+            : "Targeted tests · full suite unchecked"}
+        </text>
       </Show>
     </box>
   )
@@ -78,6 +103,7 @@ export function CheckDetails(props: {
   before?: CheckResult[]
   report?: boolean
   baseline?: boolean
+  fullShown?: boolean
   source?: string
 }) {
   const theme = useTheme()
@@ -104,7 +130,12 @@ export function CheckDetails(props: {
               <b>{props.source}</b>
             </text>
           </Show>
-          <ResultTable items={props.items} before={props.before} baseline={props.baseline} />
+          <ResultTable
+            items={props.items}
+            before={props.before}
+            baseline={props.baseline}
+            fullShown={props.fullShown}
+          />
         </box>
         <For each={details()}>{(item) => <CheckRow item={item} report={props.report} />}</For>
       </box>
@@ -129,7 +160,8 @@ export function ExecutionSummary(props: {
   })
   const checks = createMemo(() => [...summary().checks, ...(props.projectChecks ?? [])])
   const unverified = () => summary().unverified && !props.projectChecks?.some((check) => check.kind === "Tests")
-  const status = () => resultTitle(checks(), unverified(), summary().issues.length)
+  const warnings = createMemo(() => integrityWarnings(checks(), testEdits(summary().details)))
+  const status = () => resultTitle(checks(), unverified(), summary().issues.length, warnings().length)
   const failed = () => checks().some((item) => item.outcome === "failed" && !item.stale)
   const focus = createMemo(() => {
     const item = checks().find((check) => check.comparison?.regression && !check.stale)
@@ -139,6 +171,8 @@ export function ExecutionSummary(props: {
     if (unverified()) return "No test run detected · /verify"
     if (checks().some((check) => check.timedOut)) return "Timed out · try /verify smart"
     if (checks().some((check) => check.stale)) return "Edited after checks · run again"
+    if (warnings().length) return warnings()[0]
+    if (checks().some((check) => check.full)) return "Full tests run separately · current code only"
     if (checks().some((check) => check.targeted)) return "Targeted tests only · full suite unchecked"
     return ""
   })
@@ -158,7 +192,10 @@ export function ExecutionSummary(props: {
   const color = () =>
     failed()
       ? theme.text.feedback.error.base
-      : unverified() || summary().issues.length || checks().some((item) => item.stale || item.outcome !== "passed")
+      : warnings().length ||
+          unverified() ||
+          summary().issues.length ||
+          checks().some((item) => item.stale || item.outcome !== "passed")
         ? theme.text.feedback.warning.base
         : checks().length
           ? theme.text.feedback.success.base
@@ -209,6 +246,7 @@ export function ExecutionSummary(props: {
                 </text>
               </box>
             </Show>
+            <TestWarnings warnings={warnings()} />
             <Show when={props.projectChecks}>
               {(results) => (
                 <CheckDetails
