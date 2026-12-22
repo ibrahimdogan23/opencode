@@ -22,9 +22,19 @@ import { integrityWarnings, testEdits } from "./test-integrity"
 import type { CheckResult } from "./verification"
 import { reviewTask, taskSince, type Task, type TaskReview } from "./task-review"
 import { ReviewDetails, ReviewTitle } from "./task-review-view"
-import { canRepair, changedTests, recheck, sendRepair, validatePlan, type Repair } from "./task-repair"
+import {
+  autoBlock,
+  autoDecision,
+  canRepair,
+  changedTests,
+  recheck,
+  sendRepair,
+  validatePlan,
+  type Repair,
+} from "./task-repair"
 
-type Snapshot = { plan: Plan; before: CheckResult[]; boundary?: string; tests: Map<string, string>; review: boolean }
+type Mode = "checks" | "review" | "auto"
+type Snapshot = { plan: Plan; before: CheckResult[]; boundary?: string; tests: Map<string, string>; mode: Mode }
 type Session = {
   id: () => string
   model: () => SessionInfo["model"]
@@ -77,6 +87,7 @@ export function useAutomaticVerification(session: Session) {
   const [reviewing, setReviewing] = createSignal(false)
   const [repairing, setRepairing] = createSignal(false)
   const [attempts, setAttempts] = createSignal<Repair[]>([])
+  const [earlier, setEarlier] = createSignal(new Map<string, { checks: CheckResult[]; review: TaskReview }>())
   const [fullPlan, setFullPlan] = createSignal<Plan>()
   const latest = () => session.messages().at(-1)?.id
   const [measured, setMeasured] = createSignal<string>()
@@ -84,6 +95,7 @@ export function useAutomaticVerification(session: Session) {
   const clearReview = () => {
     setRepairing(false)
     setAttempts([])
+    setEarlier(new Map())
     setFullPlan(undefined)
     setTask(undefined)
     setReview(undefined)
@@ -133,11 +145,14 @@ export function useAutomaticVerification(session: Session) {
     setReviewing(true)
     setProgress("Reviewing task requirements…")
     try {
-      if (!model || !current()) return setNotice("Review unavailable. Check the model and start a fresh comparison.")
+      const directory = session.directory()
+      if (!directory || !model || !current())
+        return setNotice("Review unavailable. Check the model and start a fresh comparison.")
       const result = await reviewTask(
         client.api,
         {
           sessionID: session.id(),
+          directory,
           model,
           task: goal,
           checks: [...(after() ?? []), ...(full() ?? [])],
@@ -184,9 +199,16 @@ export function useAutomaticVerification(session: Session) {
     const result = review()
     return !!result && !!task() && current() && !active() && canRepair(result)
   }
-  const fix = async (start: Snapshot, goal: Task, before: TaskReview) => {
+  const fix = async (start: Snapshot, goal: Task, before: TaskReview, automatic = false) => {
     const directory = session.directory()
     const model = session.model()
+    if (automatic) {
+      const block = autoBlock(before)
+      if (block) {
+        if (block !== "Task verified") setNotice("Auto stopped · " + block)
+        return
+      }
+    }
     if (!directory || !model || !eligible() || snapshot() !== start || review() !== before || task() !== goal) return
     const controller = new AbortController()
     const signal = controller.signal
@@ -195,59 +217,87 @@ export function useAutomaticVerification(session: Session) {
     setNotice("")
     setProgress("Checking repair scope…")
     try {
-      await validatePlan(client.api, directory, start.plan, signal)
-      if (!current() || signal.aborted) return
-      setProgress("Waiting for the agent to repair the task…")
-      const result = await sendRepair(
-        client.api,
-        session,
-        goal,
-        before,
-        AbortSignal.any([signal, AbortSignal.timeout(180000)]),
-      )
-      if (signal.aborted) return
-      if (typeof result === "string") {
-        setNotice(
-          result === "unchanged"
-            ? "No changes made · repair stopped"
-            : result === "other"
-              ? "New request · repair stopped"
-              : "Repair interrupted · start a new comparison",
+      let prior = before
+      let original = goal
+      for (let attempt = 1; attempt <= (automatic ? 2 : 1); attempt++) {
+        await validatePlan(client.api, directory, start.plan, signal)
+        const fullScope = fullPlan()
+        if (fullScope) await validatePlan(client.api, directory, fullScope, signal)
+        if (!current() || signal.aborted) return
+        setProgress(
+          automatic
+            ? "Auto repair " + attempt + "/2 · waiting for agent…"
+            : "Waiting for the agent to repair the task…",
         )
-        return
+        const result = await sendRepair(
+          client.api,
+          session,
+          original,
+          prior,
+          AbortSignal.any([signal, AbortSignal.timeout(180000)]),
+        )
+        if (signal.aborted) return
+        if (typeof result === "string") {
+          setNotice(
+            result === "unchanged"
+              ? "No changes made · repair stopped"
+              : result === "other"
+                ? "New request · repair stopped"
+                : "Repair interrupted · start a new comparison",
+          )
+          return
+        }
+        if (session.busy() || latest() !== result.end) return setNotice("Session changed · repair stopped")
+        const next = { ...original, to: result.id, end: result.end, from: original.from ?? result.id }
+        setProgress("Rechecking repair…")
+        const measured = await recheck(client.api, directory, start, fullPlan(), signal, (command) =>
+          setProgress("Rechecking · " + command),
+        )
+        if (signal.aborted || session.busy() || latest() !== result.end) return
+        const changes = [...new Set([...edits(), ...result.edits])]
+        const id = messageID()
+        if (id) setEarlier((items) => new Map(items).set(id, { checks: combined(), review: prior }))
+        setEdits(changedTests(start.plan, start.tests, measured.tests, changes))
+        setReview(undefined)
+        setTask(next)
+        setFull(measured.full)
+        setAfter(measured.after)
+        setMeasured(result.end)
+        setMessageID(result.target)
+        setProgress("Reviewing repair…")
+        const updated = await reviewTask(
+          client.api,
+          {
+            sessionID: session.id(),
+            directory,
+            model,
+            task: next,
+            checks: [...measured.after, ...(measured.full ?? [])],
+            warnings: warnings(),
+            fixed: before.requirements.map((item) => item.requirement),
+          },
+          AbortSignal.any([signal, AbortSignal.timeout(60000)]),
+        )
+        if (signal.aborted || !current()) return
+        setReview(updated)
+        const entry = { before: prior, after: updated }
+        setAttempts((items) => [...items, entry])
+        if (!automatic) {
+          setNotice("Repair reviewed · " + prior.title + " → " + updated.title)
+          return
+        }
+        const reason = autoDecision(entry, attempt)
+        if (reason) {
+          setNotice(
+            reason === "Task verified"
+              ? "Auto complete · " + attempt + "/2 repairs used"
+              : "Auto stopped · " + attempt + "/2 · " + reason,
+          )
+          return
+        }
+        prior = updated
+        original = next
       }
-      if (session.busy() || latest() !== result.end) return setNotice("Session changed · repair stopped")
-      const next = { ...goal, to: result.id, end: result.end, from: goal.from ?? result.id }
-      setProgress("Rechecking repair…")
-      const measured = await recheck(client.api, directory, start, fullPlan(), signal, (command) =>
-        setProgress("Rechecking · " + command),
-      )
-      if (signal.aborted || session.busy() || latest() !== result.end) return
-      const changes = [...new Set([...edits(), ...result.edits])]
-      setEdits(changedTests(start.plan, start.tests, measured.tests, changes))
-      setReview(undefined)
-      setTask(next)
-      setFull(measured.full)
-      setAfter(measured.after)
-      setMeasured(result.end)
-      setMessageID(result.target)
-      setProgress("Reviewing repair…")
-      const updated = await reviewTask(
-        client.api,
-        {
-          sessionID: session.id(),
-          model,
-          task: next,
-          checks: [...measured.after, ...(measured.full ?? [])],
-          warnings: warnings(),
-          fixed: before.requirements.map((item) => item.requirement),
-        },
-        AbortSignal.any([signal, AbortSignal.timeout(60000)]),
-      )
-      if (signal.aborted || !current()) return
-      setReview(updated)
-      setAttempts((items) => [...items, { before, after: updated }])
-      setNotice("Repair reviewed · " + before.title + " → " + updated.title)
     } catch (error) {
       if (signal.aborted) return
       setNotice(
@@ -263,25 +313,28 @@ export function useAutomaticVerification(session: Session) {
       }
     }
   }
-  const askFix = () => {
+  const askFix = (automatic = false) => {
     const start = snapshot()
     const goal = task()
     const result = review()
     if (!start || !goal || !result || !eligible()) return warn("Review a current, actionable task first.")
+    if (automatic && autoBlock(result)) return warn("Auto unavailable · " + autoBlock(result))
     dialog.replace(() => (
       <DialogConfirm
-        title="Fix with agent?"
+        title={automatic ? "Allow up to two repairs?" : "Fix with agent?"}
         message={[
           "Send structured feedback to the current agent. It can edit files using its existing permissions.",
-          "One repair, the same checks and a new AI review. Uses model quota.",
+          automatic
+            ? "At most two repairs. Each reruns checks and AI review. Uses model quota. /verify stop to cancel."
+            : "One repair, the same checks and a new AI review. Uses model quota.",
           ...start.plan.commands,
           ...(fullPlan()?.commands ?? []),
           "",
           goal.text.slice(0, 180),
           result.next.slice(0, 180),
         ].join("\n")}
-        label={{ confirm: "Fix once" }}
-        onConfirm={() => void fix(start, goal, result)}
+        label={{ confirm: automatic ? "Auto fix" : "Fix once" }}
+        onConfirm={() => void fix(start, goal, result, automatic)}
       />
     ))
   }
@@ -290,7 +343,7 @@ export function useAutomaticVerification(session: Session) {
     previous?: Snapshot,
     target?: string,
     changes: string[] = [],
-    withReview = false,
+    mode: Mode = "checks",
   ) => {
     const plan = input && "signature" in input ? input : undefined
     const standalone = !!input?.options.full
@@ -325,8 +378,11 @@ export function useAutomaticVerification(session: Session) {
           ...current.notices,
           ...(current.targets.length ? current.reasons.slice(0, 2) : []),
           ...(current.reasons.length > 2 ? ["More matches in Details."] : []),
-          ...(withReview
+          ...(mode !== "checks"
             ? ["AI review · send the task, diff and checks to the session model after edits. Uses model quota."]
+            : []),
+          ...(mode === "auto"
+            ? ["Auto fix · allow the agent to edit files up to twice, rerunning these checks and AI review each time."]
             : []),
           "",
           standalone
@@ -335,12 +391,14 @@ export function useAutomaticVerification(session: Session) {
         ]
         dialog.replace(() => (
           <DialogConfirm
-            title={standalone ? "Run full tests?" : "Verify this project?"}
+            title={
+              standalone ? "Run full tests?" : mode === "auto" ? "Enable automatic repairs?" : "Verify this project?"
+            }
             message={lines.join("\n")}
-            label={{ confirm: standalone ? "Run full tests" : "Run checks" }}
+            label={{ confirm: standalone ? "Run full tests" : mode === "auto" ? "Allow auto fix" : "Run checks" }}
             onConfirm={() => {
               if (id === session.id() && directory === session.directory() && original === snapshot())
-                void run(current, undefined, undefined, [], withReview)
+                void run(current, undefined, undefined, [], mode)
             }}
           />
         ))
@@ -408,9 +466,18 @@ export function useAutomaticVerification(session: Session) {
         setAfter(compareProjectChecks(previous.before, results))
         const goal = taskSince(session.messages(), previous.boundary)
         setTask(goal)
-        if (previous.review && goal) await evaluate(goal, controller)
-        if (previous.review && !goal) setNotice("No task text found · /verify review <task>")
-      } else setSnapshot({ plan, before: results, boundary: latest(), tests, review: withReview })
+        if (previous.mode !== "checks") {
+          if (!goal) return setNotice("No task text found · /verify review <task>")
+          await evaluate(goal, controller)
+          const assessed = review()
+          const last = session.messages().at(-1)
+          if (previous.mode === "auto" && assessed && !signal.aborted) {
+            if (!target || last?.type !== "idle" || last.outcome !== "succeeded")
+              return setNotice("Auto stopped · no completed agent edit")
+            await fix(previous, goal, assessed, true)
+          }
+        }
+      } else setSnapshot({ plan, before: results, boundary: latest(), tests, mode })
     } catch (error) {
       if (signal.aborted) return
       if (!standalone) setProblem("Verification incomplete. Run /verify new.")
@@ -440,7 +507,8 @@ export function useAutomaticVerification(session: Session) {
     if (start.boundary && index < 0) return
     const changes = messages.slice(index + 1).filter((item) => item.type === "assistant")
     const summary = executionSummary(changes)
-    if (summary.edited) void run(start.plan, start, changes.at(-1)?.id, testEdits(summary.details))
+    if (summary.edited || changes.some((step) => step.snapshot?.files?.length))
+      void run(start.plan, start, changes.at(-1)?.id, testEdits(summary.details))
   })
   const canRunFull = () => !!snapshot()?.plan.targets.length && current() && !active()
   const runFull = (seconds?: number) => {
@@ -478,10 +546,13 @@ export function useAutomaticVerification(session: Session) {
     dialog.clear()
     const value = input?.trim() ?? ""
     if (value === "fix") return askFix()
+    if (value === "auto") return askFix(true)
     if (repairing() && value !== "stop" && value !== "clear") return warn("Repair in progress · /verify stop")
     if (value === "review" || value.startsWith("review ")) return askReview(value.slice(6).trim())
-    const withReview = /(?:^|\s)--review(?:\s|$)/.test(value)
-    const raw = value.replace(/(?:^|\s)--review(?=\s|$)/, "").trim()
+    const modes = value.split(/\s+/).filter((item) => item === "--review" || item === "--auto")
+    if (modes.length > 1) return warn("Choose either --review or --auto.")
+    const mode: Mode = modes[0] === "--auto" ? "auto" : modes[0] === "--review" ? "review" : "checks"
+    const raw = value.replace(/(?:^|\s)--(?:review|auto)(?=\s|$)/, "").trim()
     const timeout = /(?:^|\s)--timeout\s+(\d+)$/.exec(raw)
     const action = timeout ? raw.slice(0, timeout.index).trim() : raw
     const seconds = timeout ? Number(timeout[1]) : undefined
@@ -497,19 +568,19 @@ export function useAutomaticVerification(session: Session) {
       const last = messages.findLastIndex((message) => message.type === "user")
       const sources = paths.length ? paths : executionSummary(messages.slice(Math.max(0, last))).files
       if (!sources.length) return warn("Specify a file, e.g. /verify smart src/parser.ts")
-      return void run({ options: { sources, seconds } }, undefined, undefined, [], withReview)
+      return void run({ options: { sources, seconds } }, undefined, undefined, [], mode)
     }
-    if (!withReview && !action && !timeout && snapshot() && !problem()) return show()
+    if (mode === "checks" && !action && !timeout && snapshot() && !problem()) return show()
     void run(
       { workspace: action && action !== "new" ? action : undefined, options: { seconds } },
       undefined,
       undefined,
       [],
-      withReview,
+      mode,
     )
   }
   const combined = createMemo(() => [...(after() ?? []), ...(full() ?? [])])
-  const forMessage = (id: string) => (id === messageID() ? combined() : undefined)
+  const forMessage = (id: string) => (id === messageID() ? combined() : earlier().get(id)?.checks)
   return {
     progress,
     snapshot,
@@ -528,9 +599,13 @@ export function useAutomaticVerification(session: Session) {
     notice,
     askReview,
     askFix,
+    canAuto: () => {
+      const result = review()
+      return result && !autoBlock(result)
+    },
     eligible,
     current,
-    reviewForMessage: (id: string) => (id === messageID() ? review() : undefined),
+    reviewForMessage: (id: string) => (id === messageID() ? review() : earlier().get(id)?.review),
   }
 }
 
@@ -553,6 +628,12 @@ export function VerificationDock(props: { state: ReturnType<typeof useAutomaticV
     if (state.progress()) return state.progress()
     if (state.problem()) return state.problem()
     const results = state.after()
+    if (results && state.review() && results.length === 1 && results[0].totals) {
+      const counts = results[0].totals
+      return (
+        "After · " + counts.passed + " tests passed · " + counts.failed + " failed · " + counts.skipped + " skipped"
+      )
+    }
     if (results) return "After · " + reportTitle(results)
     return "Before · " + reportTitle(state.snapshot()?.before ?? [])
   }
@@ -562,6 +643,11 @@ export function VerificationDock(props: { state: ReturnType<typeof useAutomaticV
         <text fg={color()} onMouseUp={state.show}>
           Verify · {state.snapshot()?.plan.workspace ? state.snapshot()?.plan.workspace + " · " : ""}
           {state.snapshot()?.plan.targets.length ? "Targeted · " : ""}
+          {!state.after() && state.snapshot()?.mode === "auto"
+            ? "Auto fix armed · "
+            : !state.after() && state.snapshot()?.mode === "review"
+              ? "AI review armed · "
+              : ""}
           {label()}
         </text>
         <Show when={!state.progress() && state.after()}>
@@ -597,8 +683,12 @@ export function VerificationDock(props: { state: ReturnType<typeof useAutomaticV
         <Show when={!state.progress() && state.current() && state.review()}>
           {(review) => <ReviewTitle review={review()} />}
         </Show>
-        <Show when={!state.progress() && state.notice()}>
-          <text fg={theme.text.feedback.warning.base}>{state.notice()}</text>
+        <Show
+          when={!state.progress() && state.notice() && (state.current() || !state.notice().startsWith("Auto complete"))}
+        >
+          <text fg={state.notice().startsWith("Auto complete") ? theme.text.feedback.success.base : theme.text.muted}>
+            {state.notice()}
+          </text>
         </Show>
         <box flexDirection="row" gap={2} flexWrap="wrap">
           <Show when={state.snapshot() && !state.progress()}>
@@ -621,9 +711,14 @@ export function VerificationDock(props: { state: ReturnType<typeof useAutomaticV
               </text>
             </Show>
             <Show when={state.eligible()}>
-              <text fg={theme.text.action.primary.focused} onMouseUp={state.askFix}>
+              <text fg={theme.text.action.primary.focused} onMouseUp={() => state.askFix()}>
                 [Fix with agent]
               </text>
+              <Show when={state.canAuto()}>
+                <text fg={theme.text.action.primary.focused} onMouseUp={() => state.askFix(true)}>
+                  [Auto fix]
+                </text>
+              </Show>
             </Show>
           </Show>
           <text fg={theme.text.muted} onMouseUp={state.stop}>

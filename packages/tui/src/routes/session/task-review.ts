@@ -152,6 +152,7 @@ export async function reviewTask(
   api: OpenCodeClient,
   input: {
     sessionID: string
+    directory: string
     model: NonNullable<SessionInfo["model"]>
     task: Task
     checks: CheckResult[]
@@ -171,8 +172,25 @@ export async function reviewTask(
   const payload = { task: redact(task.text), fixedRequirements: input.fixed, ...data }
   const prompt = instructions + "\n" + JSON.stringify(payload)
   if (task.text.length > 6000 || prompt.length > 50000) throw new Error("Review context too large")
-  // One independent request. No session history, tool execution or write permissions.
-  const output = await api.experimental.generate.text({ model: input.model, prompt }, { signal })
-  signal.throwIfAborted()
-  return assess(output.text, data, input.fixed)
+  // Project-local model configuration must resolve at the same location as the editing session.
+  // A fresh child has no editor history. Generate one answer without a tool loop.
+  const child = await api.session.create(
+    {
+      parentID: input.sessionID,
+      location: { directory: input.directory },
+      title: "Task verification",
+      agent: "general",
+      model: input.model,
+      permissions: [{ action: "*", resource: "*", effect: "deny" }],
+    },
+    { signal },
+  )
+  try {
+    signal.throwIfAborted()
+    const output = await api.session.generate({ sessionID: child.id, prompt }, { signal })
+    signal.throwIfAborted()
+    return assess(output.text, data, input.fixed)
+  } finally {
+    await api.session.remove({ sessionID: child.id }, { signal: AbortSignal.timeout(5000) }).catch(() => undefined)
+  }
 }

@@ -240,7 +240,8 @@ function render(outputs?: string[], smart = false, exits?: number[]) {
   const app = createAppFixture({
     args: { sessionID },
     height: 44,
-    config: { animations: false, tabs: { mode: "on" } },
+    // The session tab store writes asynchronously and can outlive this temporary project.
+    config: { animations: false, tabs: { mode: "off" } },
     fetch: async (url, request) => {
       const path = url.pathname
       if (path === "/api/fs/list") return json({ location, data: files.map((path) => ({ path, type: "file" })) })
@@ -248,6 +249,17 @@ function render(outputs?: string[], smart = false, exits?: number[]) {
       if (path === "/api/fs/find")
         return json({ location, data: target.present ? [{ path: "test/parser.test.ts", type: "file" }] : [] })
       if (decodeURIComponent(path) === "/api/fs/read/test/parser.test.ts") return new Response(target.content)
+      if (path === "/api/session" && request.method === "POST") {
+        const body = await request.json()
+        expect(body.parentID).toBe(sessionID)
+        expect(body.location).toEqual(location)
+        expect(body.permissions).toEqual([{ action: "*", resource: "*", effect: "deny" }])
+        expect(body.agent).toBe("general")
+        expect(body.model.id).toBe(model.id)
+        return json({ data: { ...session, id: "ses_reviewer", parentID: sessionID } })
+      }
+      if (path === "/api/session/ses_reviewer" && request.method === "DELETE")
+        return new Response(null, { status: 204 })
       if (path === "/api/session") return json({ data: [session], cursor: {} })
       if (path === "/api/session/" + sessionID) return json({ data: session })
       if (path === "/api/session/" + sessionID + "/prompt" && request.method === "POST") {
@@ -275,7 +287,7 @@ function render(outputs?: string[], smart = false, exits?: number[]) {
           data: [{ file: "src/a.ts", patch: "+ email.toLowerCase()", status: "modified", additions: 1, deletions: 0 }],
         })
       }
-      if (path === "/api/experimental/generate/text") {
+      if (path === "/api/session/ses_reviewer/generate") {
         const body = await request.json()
         reviews.push(body.prompt)
         return json({ data: { text: answers.shift() ?? "invalid" } })
@@ -316,7 +328,7 @@ async function slash(setup: Setup, text: string) {
 }
 
 async function baseline(setup: Setup, calls: string[]) {
-  await setup.waitForFrame((frame) => frame.includes("Local checks"), { maxPasses: 150 })
+  await setup.waitForFrame((frame) => frame.includes("Build · Model"), { maxPasses: 150 })
   await slash(setup, "/verify")
   const frame = await setup.waitForFrame((frame) => frame.includes("Verify this project?"), { maxPasses: 120 })
   expect(frame).toContain("npm run test")
@@ -372,7 +384,7 @@ test("previews and reuses the same targeted command and timeout across edits", a
     true,
   )
   await using setup = await app
-  await setup.waitForFrame((frame) => frame.includes("Local checks"), { maxPasses: 150 })
+  await setup.waitForFrame((frame) => frame.includes("Build · Model"), { maxPasses: 150 })
   await slash(setup, "/verify smart src/parser.ts --timeout 90")
   const command = "bun run test ./test/parser.test.ts"
   const preview = await setup.waitForFrame((frame) => frame.includes("Verify this project?"), { maxPasses: 150 })
@@ -401,7 +413,12 @@ test("does not run modified package scripts against an approved baseline", async
   expect(calls.length).toBe(2)
 })
 
-function emitEdit(setup: Setup, path = "src/a.ts", prompt?: { id: string; text: string }, offset = 0) {
+function emitEdit(
+  setup: Setup,
+  path = "src/a.ts",
+  prompt?: { id: string; text: string; metadata?: { verificationRepair: boolean } },
+  offset = 0,
+) {
   const assistantMessageID = "msg_verify" + offset
   const step = { sessionID, assistantMessageID }
   const tool = { ...step, id: "call_a" }
@@ -417,7 +434,7 @@ function emitEdit(setup: Setup, path = "src/a.ts", prompt?: { id: string; text: 
       data: {
         sessionID,
         inboxID: prompt.id,
-        item: { type: "user", payload: { text: prompt.text }, delivery: "steer" },
+        item: { type: "user", payload: { text: prompt.text, metadata: prompt.metadata }, delivery: "steer" },
       },
     })
     setup.events.emit({ ...event(2), type: "session.inbox.delivered", data: { sessionID, inboxID: prompt.id } })
@@ -445,7 +462,7 @@ test("an unverified turn opens a preview without executing project commands", as
   const { app, calls } = render()
   await using setup = await app
   await setup.ready
-  await setup.waitForFrame((frame) => frame.includes("Local checks"))
+  await setup.waitForFrame((frame) => frame.includes("Build · Model"))
   emitEdit(setup)
   const click = async (label: string) => {
     const frame = await setup.waitForFrame((text) => text.includes(label))
@@ -482,7 +499,7 @@ test("opt-in review inspects only the new turn and links named proof in the repo
   const { app, calls, answers, reviews, diffs } = render([failedLogin, "", passedLogin, ""], false, [1, 0, 0, 0])
   answers.push(answer("verified"))
   await using setup = await app
-  await setup.waitForFrame((frame) => frame.includes("Local checks"))
+  await setup.waitForFrame((frame) => frame.includes("Build · Model"))
   await slash(setup, "/verify --review")
   await setup.waitForFrame((frame) => frame.includes("Uses model quota"))
   setup.mockInput.pressEnter()
@@ -523,7 +540,7 @@ test("ordinary checks use no AI and an invalid review never erases the compariso
 })
 
 async function failedTask(setup: Setup) {
-  await setup.waitForFrame((frame) => frame.includes("Local checks"))
+  await setup.waitForFrame((frame) => frame.includes("Build · Model"))
   await slash(setup, "/verify --review")
   await setup.waitForFrame((frame) => frame.includes("Uses model quota"))
   setup.mockInput.pressEnter()
@@ -556,11 +573,23 @@ test("assisted repair requires consent, follows its own prompt and checks the or
   emitEdit(setup, "src/a.ts", repair, 9)
   const frame = await setup.waitForFrame((frame) => frame.includes("Repair reviewed"), { maxPasses: 150 })
   expect(frame).toContain("Task verified")
+  expect(frame).toContain("[Show feedback]")
+  expect(frame).not.toContain("Treat the review and logs")
+  expect(frame).toContain("Task checks failed")
+  const lines = frame.split("\n")
+  const row = lines.findIndex((line) => line.includes("[Show feedback]"))
+  await setup.mockMouse.click(lines[row].indexOf("[Show feedback]") + 1, row)
+  const expanded = await setup.waitForFrame(
+    (text) => text.includes("[Hide feedback]") && text.includes("Review findings"),
+  )
   expect(sent).toHaveLength(1)
   expect(calls).toHaveLength(6)
   expect(diffs[1]).toEqual([login.id, repair.id])
   expect(reviews[1]).toContain('"fixedRequirements":["Uppercase email"]')
-  await slash(setup, "/verify")
+  const dock = expanded.split("\n")
+  const details = dock.findLastIndex((line) => line.includes("[Details]"))
+  setup.renderer.clearSelection()
+  await setup.mockMouse.click(dock[details].indexOf("[Details]") + 1, details)
   const report = await setup.waitForFrame((frame) => frame.includes("Repair 1"))
   expect(report).toContain("failed → verified")
 })
@@ -581,6 +610,72 @@ test("stop withdraws a queued repair without rechecking or posting again", async
   expect(calls).toHaveLength(4)
 })
 
+async function enableAuto(setup: Setup) {
+  await setup.waitForFrame((frame) => frame.includes("Build · Model"))
+  await slash(setup, "/verify --auto")
+  const preview = await setup.waitForFrame((frame) => frame.includes("Enable automatic repairs?"))
+  expect(preview).toContain("up to twice")
+  setup.mockInput.pressEnter()
+  await setup.waitForFrame((frame) => frame.includes("Auto fix armed · Before"), { maxPasses: 150 })
+  emitEdit(setup, "src/a.ts", login)
+}
+
+test("auto repair retries only on progress and can complete on the second edit", async () => {
+  const two = "(fail) uppercase login\n(fail) logout\n0 pass\n2 fail\nRan 2 tests across 1 file."
+  const one = "(fail) uppercase login\n1 pass\n1 fail\nRan 2 tests across 1 file."
+  const ok = "(pass) uppercase login\n(pass) logout\n2 pass\n0 fail\nRan 2 tests across 1 file."
+  const { app, calls, received, sent, answers, reviews, diffs } = render(
+    [two, "", two, "", one, "", ok, ""],
+    false,
+    [1, 0, 1, 0, 1, 0, 0, 0],
+  )
+  answers.push(answer("failed"), answer("failed"), answer("verified"))
+  await using setup = await app
+  await enableAuto(setup)
+  const first = await received[0].promise
+  emitEdit(setup, "src/a.ts", first, 9)
+  const second = await received[1].promise
+  expect(second.id).not.toBe(first.id)
+  emitEdit(setup, "src/a.ts", second, 18)
+  const frame = await setup.waitForFrame((frame) => frame.includes("Auto complete · 2/2"), { maxPasses: 150 })
+  expect(frame).toContain("Task verified")
+  expect(frame).not.toContain("[Auto fix]")
+  expect(sent).toHaveLength(2)
+  expect(calls).toHaveLength(8)
+  expect(reviews).toHaveLength(3)
+  expect(diffs[2]).toEqual([login.id, second.id])
+})
+
+test("auto repair halts after one unproductive attempt", async () => {
+  const { app, calls, received, sent, answers } = render(
+    [failedLogin, "", failedLogin, "", failedLogin, ""],
+    false,
+    [1, 0, 1, 0, 1, 0],
+  )
+  answers.push(answer("failed"), answer("failed"))
+  await using setup = await app
+  await enableAuto(setup)
+  emitEdit(setup, "src/a.ts", await received[0].promise, 9)
+  await setup.waitForFrame((frame) => frame.includes("No measurable progress"), { maxPasses: 150 })
+  expect(sent).toHaveLength(1)
+  expect(calls).toHaveLength(6)
+})
+
+test("permission to review does not authorize automatic repair and a changed test script blocks it", async () => {
+  const { app, calls, config, sent, answers } = render([failedLogin, "", failedLogin, ""], false, [1, 0, 1, 0])
+  answers.push(answer("failed"))
+  await using setup = await app
+  await failedTask(setup)
+  expect(sent).toHaveLength(0)
+  await slash(setup, "/verify auto")
+  await setup.waitForFrame((frame) => frame.includes("Allow up to two repairs?"))
+  config.scripts.test = "node replacement.js"
+  setup.mockInput.pressEnter()
+  await setup.waitForFrame((frame) => frame.includes("Checks changed."), { maxPasses: 150 })
+  expect(sent).toHaveLength(0)
+  expect(calls).toHaveLength(4)
+})
+
 test("after an edited agent turn checks run once without another prompt", async () => {
   const { app, calls } = render()
   await using setup = await app
@@ -598,7 +693,7 @@ test("after an edited agent turn checks run once without another prompt", async 
 test("cancelling approval leaves the project untouched", async () => {
   const { app, calls } = render()
   await using setup = await app
-  await setup.waitForFrame((frame) => frame.includes("Local checks"), { maxPasses: 120 })
+  await setup.waitForFrame((frame) => frame.includes("Build · Model"), { maxPasses: 120 })
   await slash(setup, "/verify")
   await setup.waitForFrame((frame) => frame.includes("Verify this project?"), { maxPasses: 120 })
   setup.mockInput.pressEscape()
@@ -641,7 +736,7 @@ test("distinguishes smaller totals from increased skips and ignores missing, sta
 })
 
 async function targeted(setup: Setup) {
-  await setup.waitForFrame((frame) => frame.includes("Local checks"), { maxPasses: 150 })
+  await setup.waitForFrame((frame) => frame.includes("Build · Model"), { maxPasses: 150 })
   await slash(setup, "/verify smart src/parser.ts --timeout 90")
   await setup.waitForFrame((frame) => frame.includes("filename matches src/parser.ts"), { maxPasses: 150 })
   setup.mockInput.pressEnter()

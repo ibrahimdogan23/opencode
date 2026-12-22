@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { assess, reviewEvidence, taskSince } from "../src/routes/session/task-review"
 import { Verification } from "../src/routes/session/verification"
+import { autoBlock, autoDecision, repairTurn } from "../src/routes/session/task-repair"
 
 const file = {
   file: "src/login.ts",
@@ -81,4 +82,33 @@ test("only uses user requests after the baseline, including steering", () => {
   expect(taskSince(messages, "old")).toEqual({ text: "task\ndetail", from: "task", to: "detail", end: "detail" })
   expect(taskSince(messages, "absent")).toBeUndefined()
   expect(taskSince(messages, "detail")).toBeUndefined()
+})
+
+test("automation stops on ambiguity, reduced coverage, stalled progress or a new regression", () => {
+  const initial = assess(answer({ status: "failed" }), reviewEvidence([failed], [file], []))
+  expect(autoBlock(initial)).toBeUndefined()
+  expect(autoBlock(assess(answer({ status: "clarify" }), evidence))).toBe("Needs clarification")
+  expect(autoBlock(assess(answer({ status: "failed", evidence: ["C1"] }), reviewEvidence([failed], [], [])))).toBe(
+    "Incomplete diff",
+  )
+  expect(autoBlock(assess(answer(), reviewEvidence([pass], [file], ["More skipped"])))).toBe("Review test changes")
+  const partial = assess(answer({ status: "unverified" }), evidence)
+  expect(autoDecision({ before: initial, after: initial }, 1)).toBe("No measurable progress")
+  expect(autoDecision({ before: initial, after: partial }, 1)).toBeUndefined()
+  expect(autoDecision({ before: initial, after: partial }, 2)).toBe("Two attempts reached")
+  expect(autoDecision({ before: initial, after: assess(answer(), evidence) }, 1)).toBe("Task verified")
+  expect(autoDecision({ before: partial, after: initial }, 1)).toBe("New failure")
+  expect(autoDecision({ before: assess(answer(), reviewEvidence([green], [file], [])), after: partial }, 1)).toBe(
+    "Test evidence decreased",
+  )
+})
+
+test("a different user request, failed turn or missing edit cannot trigger repair checks", () => {
+  const msg = { type: "user" as const, id: "repair", text: "fix", time: { created: 2 } }
+  const idle = { type: "idle" as const, id: "idle", outcome: "succeeded" as const, time: { created: 3 } }
+  expect(repairTurn([msg, idle], undefined, "other")).toBe("other")
+  expect(repairTurn([msg, idle], "lost", "repair")).toBe("lost")
+  expect(repairTurn([msg], undefined, "repair")).toBe("running")
+  expect(repairTurn([msg, idle], undefined, "repair")).toBe("unchanged")
+  expect(repairTurn([msg, { ...idle, outcome: "failed" }], undefined, "repair")).toBe("interrupted")
 })

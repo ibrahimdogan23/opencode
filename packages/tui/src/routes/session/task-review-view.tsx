@@ -14,8 +14,8 @@ export function ReviewTitle(props: { review: TaskReview }) {
         : theme.text.feedback.warning.base
   return (
     <text fg={color()}>
-      <b>{props.review.title}</b> · {props.review.requirements.filter((item) => item.status === "verified").length}/
-      {props.review.requirements.length} requirements verified
+      <b>{props.review.title}</b> · Requirements{" "}
+      {props.review.requirements.filter((item) => item.status === "verified").length}/{props.review.requirements.length}
     </text>
   )
 }
