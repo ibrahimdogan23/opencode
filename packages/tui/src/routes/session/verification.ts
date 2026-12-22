@@ -124,7 +124,11 @@ export class Verification {
       ...check,
       ...data,
       prepare: workdir === undefined ? check.prepare : undefined,
-      outcome: missing ? "unavailable" : data.outcome,
+      outcome: missing
+        ? "unavailable"
+        : tests && tests.totals.passed + tests.totals.failed === 0
+          ? "unknown"
+          : data.outcome,
       diagnostic: missing ?? (data.outcome === "failed" ? diagnostic(lines) : undefined),
       assertion:
         data.outcome === "failed" && check.kind === "Tests" && !missing && !output.includes("-----BEGIN")
@@ -193,11 +197,13 @@ export function verificationLabel(checks: CheckResult[], unverified: boolean, is
   if (failed.length > 1) return failed.length + " checks failed"
   if (failed.length) return failed[0].kind + " failed"
   if (checks.some((item) => item.outcome === "running")) return "Checking…"
+  if (checks.some((item) => item.timedOut)) return "Check timed out"
   if (checks.some((item) => item.outcome === "unavailable")) return "Check unavailable"
   if (checks.some((item) => item.outcome === "interrupted" || item.outcome === "unknown")) return "Check incomplete"
   if (checks.some((item) => item.stale)) return "Recheck needed"
   if (unverified) return "Tests unverified"
   if (issues) return "Review tool errors"
   if (!checks.length) return "Not verified"
+  if (checks.some((item) => item.targeted)) return "Targeted checks passed"
   return (checks.length === 1 ? checks[0].kind : "Checks") + " passed"
 }

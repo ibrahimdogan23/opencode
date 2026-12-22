@@ -33,6 +33,37 @@ function call(
 const edit = call("edit", 5, { path: "src/a.ts" })
 const pass = call("bash", 2, { command: "bun test" }, { exit: 0 })
 
+test("estimates a rewrite only from a complete, matching file read", () => {
+  const path = "C:\\work\\task.py"
+  const read = call("read", 1, { path }, { truncated: false })
+  const write = call("write", 5, { path, content: "first\nnew\nother\nlast\n" })
+  const content = "Read file " + path + ", lines 1-3\n1: first\r\n2: old\r\n3: last\r"
+  if (read.state.status !== "completed") throw new Error("expected completed read")
+  read.state.content = [{ type: "text", text: content }]
+  const change = executionSummary([step(read, write)])
+  expect(change.total).toEqual({ additions: 2, deletions: 1 })
+  expect(change.details[0].estimated).toBe(true)
+  expect(executionSummary([step(read, pass, write)]).total).toBeUndefined()
+  expect(executionSummary([step(read, call("write", 5, { path: "other.py", content: "new" }))]).total).toBeUndefined()
+  read.state.content = [{ type: "text", text: content.replace("lines 1-3", "lines 2-4") }]
+  expect(executionSummary([step(read, write)]).total).toBeUndefined()
+  read.state.content = [{ type: "text", text: content }]
+  read.state.metadata = { truncated: true }
+  expect(executionSummary([step(read, write)]).total).toBeUndefined()
+})
+
+test("flags direct Turkish test claims but ignores negation and instructions", () => {
+  const answer = step()
+  for (const text of ["Tüm testler geçti.", "Testler başarılı."]) {
+    answer.content = [{ type: "text", text }]
+    expect(executionSummary([step(edit), answer]).unverified).toBe(true)
+  }
+  for (const text of ["Testler başarılı olmadı.", "Testler geçerse devam et.", "Testler geçti mi?"]) {
+    answer.content = [{ type: "text", text }]
+    expect(executionSummary([step(edit), answer]).unverified).toBe(false)
+  }
+})
+
 test("summarizes per-file activity without counting context as an edited declaration", () => {
   const patch = call(
     "apply_patch",

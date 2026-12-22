@@ -194,6 +194,14 @@ test("shows assertion evidence and hides sensitive output", () => {
   expect(result("Expected: 8\nReceived: password=private").assertion).toBeUndefined()
 })
 
+test("a successful command with only skipped tests does not verify the changes", () => {
+  const skipped = result("0 pass\n3 skip\n0 fail\nRan 3 tests across 1 file.", 0)
+  expect(skipped.outcome).toBe("unknown")
+  expect(compareChecks(result("", 0), skipped)).toBeUndefined()
+  expect(verificationLabel([skipped], false, 0)).toBe("Check incomplete")
+  expect(verificationLabel([{ ...result("", 0), targeted: true }], false, 0)).toBe("Targeted checks passed")
+})
+
 const sessionID = "ses_verify_project"
 const location = { directory }
 const model = { providerID: "provider", id: "model" }
@@ -281,8 +289,11 @@ test("manual /verify after reruns the same checks and shows the changed outcome 
   await slash(setup, "/verify")
   const report = await setup.waitForFrame((frame) => frame.includes("Project verification"), { maxPasses: 120 })
   expect(report).toContain("TS2322")
-  expect(report).toContain("Before edits · passed")
-  expect(report).toContain("Before edits · failed")
+  expect(report).toMatch(/CHECK +BEFORE +AFTER/)
+  expect(report).toMatch(/Build +passed +failed/)
+  expect(report).toMatch(/Tests +failed +passed/)
+  expect(report).toContain("Build failed after edits")
+  expect(report).not.toContain("Before edits ·")
 })
 
 test("shows the new failure even though the tests already failed and the build is unavailable", async () => {
@@ -301,6 +312,7 @@ test("shows the new failure even though the tests already failed and the build i
   await slash(setup, "/verify")
   const report = await setup.waitForFrame((frame) => frame.includes("Project verification"), { maxPasses: 120 })
   expect(report).toContain("New failure · new")
+  expect(report).toContain("1 new test failure")
   expect(report).toContain("Still failing · old")
   expect(report).toContain("1 passed · 2 failed · 0 skipped")
   expect(report).toContain("Build unavailable")
@@ -341,10 +353,7 @@ test("does not run modified package scripts against an approved baseline", async
   expect(calls.length).toBe(2)
 })
 
-test("after an edited agent turn checks run once without another prompt", async () => {
-  const { app, calls } = render()
-  await using setup = await app
-  await baseline(setup, calls)
+function emitEdit(setup: Setup) {
   const assistantMessageID = "msg_verify"
   const step = { sessionID, assistantMessageID }
   const tool = { ...step, id: "call_a" }
@@ -369,11 +378,39 @@ test("after an edited agent turn checks run once without another prompt", async 
   })
   setup.events.emit({ ...event(6), type: "session.step.ended", data: { ...step, finish: "stop", cost: 0, tokens } })
   setup.events.emit({ ...event(7), type: "session.execution.succeeded", data: { sessionID } })
+}
+
+test("an unverified turn opens a preview without executing project commands", async () => {
+  const { app, calls } = render()
+  await using setup = await app
+  await setup.ready
+  await setup.waitForFrame((frame) => frame.includes("Local checks"))
+  emitEdit(setup)
+  const click = async (label: string) => {
+    const frame = await setup.waitForFrame((text) => text.includes(label))
+    const lines = frame.split("\n")
+    const row = lines.findIndex((line) => line.includes(label))
+    setup.renderer.clearSelection()
+    await setup.mockMouse.click(lines[row].indexOf(label) + 1, row)
+  }
+  await click("[Details]")
+  await click("[Preview checks]")
+  const preview = await setup.waitForFrame((frame) => frame.includes("Verify this project?"))
+  expect(preview).toContain("npm run test")
+  expect(calls).toEqual([])
+})
+
+test("after an edited agent turn checks run once without another prompt", async () => {
+  const { app, calls } = render()
+  await using setup = await app
+  await baseline(setup, calls)
+  emitEdit(setup)
   await setup.waitForFrame((frame) => frame.includes("After · 1 passed · 1 failed"), { maxPasses: 120 })
   expect(calls.length).toBe(4)
   const frame = setup.captureCharFrame()
   expect(frame).toContain("New failure · npm run build")
-  expect(frame).toContain("src/a.ts · Build failed")
+  expect(frame).toContain("src/a.ts")
+  expect(frame).toContain("Build failed after edits")
   expect(frame).not.toContain("Not verified")
 })
 

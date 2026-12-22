@@ -1,6 +1,6 @@
 import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client"
 import { canonicalToolName, executeCalls, finiteNumber } from "../../util/tool-display"
-import { changesFor, type FileChange, mergeChange, sumLines } from "./change-summary"
+import { changesFor, type FileChange, mergeChange, readSnapshot, sumLines } from "./change-summary"
 import { directCheck, type Outcome, Verification, verificationLabel } from "./verification"
 
 export function toolOutcome(tool: SessionMessageAssistantTool): Outcome {
@@ -43,6 +43,10 @@ function reportsPassingTests(message: SessionMessageInfo | undefined) {
       return block.split(/(?:[.!?]\s+|\n)/).some((sentence) => {
         if (/^\s*>|\b(?:if|when|should|would|could|might|will|not|never|expect|expected|assuming)\b/i.test(sentence))
           return false
+        if (
+          /^(?:tüm |bütün )?testler(?:in tamamı)? (?:başarıyla )?(?:geçti|başarılı)(?:[.!]|$)/iu.test(sentence.trim())
+        )
+          return true
         return /\btests?\s+(?:`[^`\n]{1,160}`\s+)?(?:now )?pass(?:es|ed)?\b|^\s*passes\s+`?test[\w./-]*\b/i.test(
           sentence,
         )
@@ -59,8 +63,10 @@ export function executionSummary(steps: readonly SessionMessageInfo[]) {
   let first: { time: number; order: number } | undefined
   let last: { time: number; order: number } | undefined
   let order = 0
+  let snapshot: ReturnType<typeof readSnapshot>
   for (const message of steps) {
     if (message.type === "shell") {
+      snapshot = undefined
       const exit = finiteNumber(message.exit)
       const outcome =
         message.status === "running"
@@ -92,6 +98,8 @@ export function executionSummary(steps: readonly SessionMessageInfo[]) {
       if (tool.type !== "tool" || tool.state.status === "streaming" || tool.state.status === "running") continue
       order++
       const name = canonicalToolName(tool.name)
+      const prior = snapshot
+      snapshot = name === "read" ? readSnapshot(tool) : undefined
       const outcome = toolOutcome(tool)
       const meta = tool.state.metadata
       const input = tool.state.input
@@ -128,7 +136,7 @@ export function executionSummary(steps: readonly SessionMessageInfo[]) {
         }
       }
       if (name !== "execute" && (outcome !== "passed" || !["write", "edit", "patch"].includes(name))) continue
-      const changed = changesFor(tool, name)
+      const changed = changesFor(tool, name, prior)
       if (!changed.length && name === "execute") continue
       for (const change of changed) changes.set(change.path, mergeChange(changes.get(change.path), change, end, order))
       const start = tool.time.ran ?? tool.time.created

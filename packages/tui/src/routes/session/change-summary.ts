@@ -2,7 +2,7 @@ import type { SessionMessageAssistantTool } from "@opencode/client"
 
 type Status = "added" | "modified" | "deleted" | "written"
 type Lines = { additions: number; deletions: number }
-type Change = { path: string; status: Status; lines?: Lines; symbols: string[] }
+type Change = { path: string; status: Status; lines?: Lines; estimated?: boolean; symbols: string[] }
 export type FileChange = Change & { edits: number; time: number; order: number }
 
 function pathOf(value: unknown) {
@@ -85,7 +85,51 @@ function fromMetadata(value: unknown): Change[] {
   })
 }
 
-export function changesFor(tool: SessionMessageAssistantTool, name: string): Change[] {
+// Fall back to the most recent complete read when write supplied no diff.
+// Keep the line comparison bounded and label it separately from tool metadata.
+export function readSnapshot(tool: SessionMessageAssistantTool) {
+  const state = tool.state
+  if (
+    state.status !== "completed" ||
+    state.metadata?.truncated !== false ||
+    state.input.limit !== undefined ||
+    state.input.offset !== undefined
+  )
+    return
+  const part = state.content?.[0]
+  if (part?.type !== "text" || part.text.length > 32000) return
+  const [header, ...rows] = part.text.replaceAll("\r", "").split("\n")
+  const match = /^Read file (.+), lines 1-(\d+)$/.exec(header)
+  const path = pathOf(state.input.path)
+  if (!match || !path || path !== pathOf(match[1]) || rows.length !== Number(match[2]) || rows.length > 200) return
+  if (!rows.every((row, i) => row.startsWith(i + 1 + ": "))) return
+  return { path, lines: rows.map((row) => row.slice(row.indexOf(": ") + 2)) }
+}
+
+function writeDelta(before: string[], content: string) {
+  if (content.length > 32000) return
+  const after = content.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n")
+  if (after.length > 200) return
+  if (!content) after.length = 0
+  // The longest common subsequence gives the number of unchanged lines.
+  const common = new Uint16Array(after.length + 1)
+  for (const line of before) {
+    let diagonal = 0
+    for (let i = 1; i <= after.length; i++) {
+      const previous = common[i]
+      common[i] = line === after[i - 1] ? diagonal + 1 : Math.max(common[i - 1], previous)
+      diagonal = previous
+    }
+  }
+  const kept = common[after.length]
+  return { additions: after.length - kept, deletions: before.length - kept }
+}
+
+export function changesFor(
+  tool: SessionMessageAssistantTool,
+  name: string,
+  snapshot?: ReturnType<typeof readSnapshot>,
+): Change[] {
   const state = tool.state
   if (state.status === "streaming" || state.status === "running") return []
   const changes = fromMetadata(state.metadata?.files)
@@ -98,7 +142,16 @@ export function changesFor(tool: SessionMessageAssistantTool, name: string): Cha
   const path = pathOf(result?.[2]) || pathOf(state.input.path)
   if (!path) return []
   const status = result?.[1] === "Created" ? "added" : result || name === "edit" ? "modified" : "written"
-  return [{ path, status, symbols: symbols(path, state.input.content, false) }]
+  const content = state.input.content
+  const lines =
+    name === "write" &&
+    status !== "added" &&
+    snapshot &&
+    snapshot.path === pathOf(state.input.path) &&
+    typeof content === "string"
+      ? writeDelta(snapshot.lines, content)
+      : undefined
+  return [{ path, status, symbols: symbols(path, content, false), ...(lines && { lines, estimated: true }) }]
 }
 
 export function mergeChange(previous: FileChange | undefined, change: Change, time: number, order: number): FileChange {
@@ -115,6 +168,7 @@ export function mergeChange(previous: FileChange | undefined, change: Change, ti
     time: Math.max(previous.time, time),
     order: previous.time > time ? previous.order : order,
     edits: previous.edits + 1,
+    estimated: previous.estimated || change.estimated,
     lines: sumLines([previous, change]),
     symbols: [...new Set([...previous.symbols, ...change.symbols])].slice(0, 4),
   }

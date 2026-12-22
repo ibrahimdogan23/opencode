@@ -212,12 +212,17 @@ test.each([44, 100])("shows the last check and later edits across steps at %i co
       await setup.waitForVisualIdle({ quietFrames: 3 })
       const frame = setup.captureCharFrame()
       expect(frame).toContain("Build failed")
+      expect(frame).toContain("[Details]")
       expect(frame).not.toContain("[Prepare rerun]")
       setup.renderer.clearSelection()
       await setup.mockMouse.click(7, rowOf(frame, "1 file changed"))
       await setup.waitForFrame((next) => next.includes("− 1 file changed") && next.includes("parser.ts"))
       const expanded = setup.captureCharFrame()
       expect(expanded).toContain("Tests passed · earlier run")
+      expect(expanded).toContain("[Hide]")
+      expect(expanded).toMatch(/Tests +outdated/)
+      expect(expanded).not.toContain("BEFORE")
+      expect(expanded).toContain("CHANGES")
       expect(expanded).toContain("parser.ts changed after")
       expect(expanded).toContain("[Prepare rerun] bun test")
       expect(expanded).toContain("Build failed (exit 1)")
@@ -243,7 +248,8 @@ test.each([44, 100])("shows the last check and later edits across steps at %i co
       await setup.waitForFrame((next) => next.includes("+ 1 file changed") && !next.includes("[Prepare rerun]"))
     },
     history,
-    "ses_verify_" + width,
+    // The prepared shell draft survives a renderer restart for the same session.
+    "ses_verify_" + width + "_" + crypto.randomUUID(),
   )
 })
 const rowOf = (frame: string, label: string) => lines(frame).findIndex((line) => line.includes(label))

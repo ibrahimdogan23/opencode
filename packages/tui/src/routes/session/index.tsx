@@ -1845,6 +1845,7 @@ export function Session(props: {
         messageIndex: (messageID) => messageIndexes().get(messageID),
         legacyTurns: legacy,
         projectChecks: verification.forMessage,
+        previewChecks: () => verification.command("new"),
         config,
         mutatePending,
         pendingDelivery: (inboxID) => pendingDeliveries().get(inboxID),
@@ -2453,6 +2454,7 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
         <ExecutionSummary
           width={ctx.width}
           projectChecks={ctx.projectChecks?.(props.message.id)}
+          previewChecks={ctx.previewChecks}
           steps={[
             ...SessionTurn.turnSteps(messages(), props.message, turn()),
             ...followupChecks(messages(), turn().index),

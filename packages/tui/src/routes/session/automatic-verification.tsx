@@ -9,7 +9,7 @@ import { DialogConfirm } from "../../ui/dialog-confirm"
 import { useToast } from "../../ui/toast"
 import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { executionSummary } from "./execution-summary"
-import { CheckRow, ResultTable } from "./execution-summary-view"
+import { CheckDetails, resultTitle } from "./execution-summary-view"
 import { compareProjectChecks, projectPlan, runProjectChecks, type Plan, type CheckOptions } from "./project-checks"
 import type { CheckResult } from "./verification"
 
@@ -215,7 +215,7 @@ export function VerificationDock(props: { state: ReturnType<typeof useAutomaticV
     if (state.progress()) return theme.text.base
     const checks = state.after() ?? state.snapshot()?.before ?? []
     if (checks.some((check) => check.outcome === "failed")) return theme.text.feedback.error.base
-    if (checks.some((check) => check.outcome !== "passed")) return theme.text.feedback.warning.base
+    if (checks.some((check) => check.outcome !== "passed" || check.targeted)) return theme.text.feedback.warning.base
     return theme.text.feedback.success.base
   }
   const label = () => {
@@ -287,21 +287,27 @@ function VerificationReport(props: { start: Snapshot; after?: CheckResult[] }) {
         height={Math.max(5, Math.min(24, dimensions().height - 10))}
       >
         <box gap={1} flexDirection="column">
-          <text fg={theme.text.muted}>{props.start.plan.directory}</text>
-          <For each={props.start.plan.targets}>{(path) => <text fg={theme.text.muted}>{path}</text>}</For>
-          <text fg={theme.text.base}>Before · {reportTitle(props.start.before)}</text>
-          <Show
-            when={props.after}
-            fallback={<text fg={theme.text.muted}>Waiting for edits. Use /verify after for manual changes.</text>}
-          >
-            {(results) => (
-              <box flexDirection="column">
-                <text fg={theme.text.base}>After · {reportTitle(results())}</text>
-                <ResultTable items={results()} before={props.start.before} />
-              </box>
-            )}
-          </Show>
-          <For each={props.after ?? props.start.before}>{(item) => <CheckRow item={item} report />}</For>
+          <box flexDirection="column">
+            <text fg={theme.text.base}>
+              <b>{props.after ? resultTitle(props.after) : "Baseline · " + reportTitle(props.start.before)}</b>
+            </text>
+            <Show when={!props.after}>
+              <text fg={theme.text.muted}>Waiting for edits. Use /verify after for manual changes.</text>
+            </Show>
+          </box>
+          <CheckDetails
+            items={props.after ?? props.start.before}
+            before={props.after ? props.start.before : undefined}
+            baseline={!props.after}
+            report
+          />
+          <box flexDirection="column">
+            <text fg={theme.text.muted}>
+              <b>CHECK SCOPE</b>
+            </text>
+            <text fg={theme.text.base}>{props.start.plan.directory}</text>
+            <For each={props.start.plan.commands}>{(command) => <text fg={theme.text.muted}>{command}</text>}</For>
+          </box>
         </box>
       </scrollbox>
     </DialogLayout>
