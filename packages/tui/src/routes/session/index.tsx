@@ -206,6 +206,7 @@ export function Session(props: {
   const messages = () => data.session.message.list(route.sessionID)
   const verification = useAutomaticVerification({
     id: () => route.sessionID,
+    model: () => session()?.model ?? messages().findLast((item) => item.type === "assistant")?.model,
     directory: () => session()?.location.directory,
     busy: () => data.session.status(route.sessionID) === "running",
     messages,
@@ -246,7 +247,9 @@ export function Session(props: {
     )
   })
   const promptedPermissions = createMemo(() =>
-    local.permission.mode === "autoaccept" ? permissions().filter((request) => request.metadata?.required === true) : permissions(),
+    local.permission.mode === "autoaccept"
+      ? permissions().filter((request) => request.metadata?.required === true)
+      : permissions(),
   )
   // The shown request stays until it is answered, so a newer one can't take its place under the cursor.
   const promptedPermission = createMemo((previous?: PermissionRequest) => {
@@ -1035,7 +1038,12 @@ export function Session(props: {
       },
     )
   })
-  const findIndex = createMemo(() => Math.max(0, findList().findIndex((match) => sameFindMatch(match, findSelected()))))
+  const findIndex = createMemo(() =>
+    Math.max(
+      0,
+      findList().findIndex((match) => sameFindMatch(match, findSelected())),
+    ),
+  )
   const findCurrent = () => findList()[findIndex()]
   // The match a reveal is waiting for, and where a part last rendered the current match.
   let findSeek: FindMatch | undefined
@@ -1329,7 +1337,7 @@ export function Session(props: {
 
   const baseCommands = createMemo(() => [
     {
-      title: "Verify project checks · /verify smart [file] · full · --timeout <seconds>",
+      title: "Verify project · smart [file] · full · review · --review · --timeout <seconds>",
       id: "session.verify",
       group: "Session",
       slash: { name: "verify", arguments: true as const },
@@ -1605,7 +1613,9 @@ export function Session(props: {
       },
       run: () => {
         const lastAssistantMessage = messagesBeforeRevert().findLast(
-          (msg) => msg.type === "assistant" || (msg.type === "compaction" && msg.status === "completed" && msg.summary.trim() !== ""),
+          (msg) =>
+            msg.type === "assistant" ||
+            (msg.type === "compaction" && msg.status === "completed" && msg.summary.trim() !== ""),
         )
         if (!lastAssistantMessage) {
           toast.show({ message: "No assistant messages found", variant: "error" })
@@ -1845,6 +1855,7 @@ export function Session(props: {
         messageIndex: (messageID) => messageIndexes().get(messageID),
         legacyTurns: legacy,
         projectChecks: verification.forMessage,
+        review: verification.reviewForMessage,
         previewChecks: () => verification.command("new"),
         config,
         mutatePending,
@@ -1944,9 +1955,7 @@ export function Session(props: {
                   onMouseOut={() => setLatestHovered(false)}
                   onMouseUp={toBottom}
                 >
-                  <text
-                    fg={latestHovered() ? theme.text.action.secondary.hovered : theme.text.action.secondary.base}
-                  >
+                  <text fg={latestHovered() ? theme.text.action.secondary.hovered : theme.text.action.secondary.base}>
                     Jump to latest ↓
                   </text>
                 </box>
@@ -1993,12 +2002,7 @@ export function Session(props: {
                     }}
                   </Show>
                 </Match>
-                <Match
-                  when={
-                    session() &&
-                    currentLocation.error?.location.directory === session()!.location.directory
-                  }
-                >
+                <Match when={session() && currentLocation.error?.location.directory === session()!.location.directory}>
                   <SessionLocationMissing
                     directory={session()!.location.directory}
                     projectID={session()!.projectID}
@@ -2189,8 +2193,9 @@ function TurnTokenUsage(props: {
             <span>
               : {summary().count} {summary().count === 1 ? "step" : "steps"} · latest:{" "}
               {summary().latestNewTokens.toLocaleString()} new · {summary().latestCached.toLocaleString()} cached
-              {summary().latestCacheHit && summary().latestCacheHit !== "—" ? ` (${summary().latestCacheHit})` : ""} ·{" "}
-              {summary().latestTotal.toLocaleString()} total
+              {summary().latestCacheHit && summary().latestCacheHit !== "—"
+                ? ` (${summary().latestCacheHit})`
+                : ""} · {summary().latestTotal.toLocaleString()} total
             </span>
             <Show when={summary().reuseDrops > 0}>
               <span style={{ fg: theme.text.feedback.warning.base }}>
@@ -2454,6 +2459,7 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
         <ExecutionSummary
           width={ctx.width}
           projectChecks={ctx.projectChecks?.(props.message.id)}
+          review={ctx.review?.(props.message.id)}
           previewChecks={ctx.previewChecks}
           steps={[
             ...SessionTurn.turnSteps(messages(), props.message, turn()),
@@ -3411,9 +3417,7 @@ function BlockTool(props: BlockToolProps) {
               <Show
                 when={props.spinner}
                 fallback={
-                  <text
-                    fg={permission() ? theme.text.feedback.warning.base : (props.headerColor ?? theme.text.muted)}
-                  >
+                  <text fg={permission() ? theme.text.feedback.warning.base : (props.headerColor ?? theme.text.muted)}>
                     {title()}
                   </text>
                 }
@@ -3613,11 +3617,7 @@ function ShellDisplay(props: {
           <Show
             when={isRunning()}
             fallback={
-              <text
-                fg={theme.text.base}
-                wrapMode={expanded() ? "word" : "char"}
-                maxHeight={expanded() ? undefined : 2}
-              >
+              <text fg={theme.text.base} wrapMode={expanded() ? "word" : "char"} maxHeight={expanded() ? undefined : 2}>
                 {limitedInput()}
               </text>
             }
@@ -3718,15 +3718,15 @@ function Read(props: ToolProps) {
         Read {pathFormatter.format(stringValue(props.input.path))}
         <Show when={props.input.offset !== undefined || props.input.limit !== undefined}>
           :{finiteNumber(props.input.offset) || 1}-
-          {props.input.limit ? (finiteNumber(props.input.offset) || 1) + (finiteNumber(props.input.limit) || 0) - 1 : ""}
+          {props.input.limit
+            ? (finiteNumber(props.input.offset) || 1) + (finiteNumber(props.input.limit) || 0) - 1
+            : ""}
         </Show>
       </InlineTool>
       <For each={loaded()}>
         {(filepath) => (
           <box paddingLeft={3}>
-            <text fg={theme.text.muted}>
-              ↳ Loaded {pathFormatter.format(filepath)}
-            </text>
+            <text fg={theme.text.muted}>↳ Loaded {pathFormatter.format(filepath)}</text>
           </box>
         )}
       </For>

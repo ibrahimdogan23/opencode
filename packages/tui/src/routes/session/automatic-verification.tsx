@@ -1,4 +1,4 @@
-import type { SessionMessageInfo } from "@opencode/client"
+import type { SessionInfo, SessionMessageInfo } from "@opencode/client"
 import type { ScrollBoxRenderable } from "@opentui/core"
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
 import { useClient } from "../../context/client"
@@ -20,10 +20,13 @@ import {
 } from "./project-checks"
 import { integrityWarnings, testEdits } from "./test-integrity"
 import type { CheckResult } from "./verification"
+import { reviewTask, taskSince, type Task, type TaskReview } from "./task-review"
+import { ReviewDetails, ReviewTitle } from "./task-review-view"
 
-type Snapshot = { plan: Plan; before: CheckResult[]; boundary?: string; tests: Map<string, string> }
+type Snapshot = { plan: Plan; before: CheckResult[]; boundary?: string; tests: Map<string, string>; review: boolean }
 type Session = {
   id: () => string
+  model: () => SessionInfo["model"]
   directory: () => string | undefined
   busy: () => boolean
   messages: () => readonly SessionMessageInfo[]
@@ -67,7 +70,22 @@ export function useAutomaticVerification(session: Session) {
   const [runningFull, setRunningFull] = createSignal(false)
   const [messageID, setMessageID] = createSignal<string>()
   const [problem, setProblem] = createSignal("")
+  const [task, setTask] = createSignal<Task>()
+  const [review, setReview] = createSignal<TaskReview>()
+  const [notice, setNotice] = createSignal("")
+  const [reviewing, setReviewing] = createSignal(false)
+  const latest = () => session.messages().at(-1)?.id
+  const [measured, setMeasured] = createSignal<string>()
+  const current = () => !!after() && !problem() && !session.busy() && measured() === latest()
+  const clearReview = () => {
+    setTask(undefined)
+    setReview(undefined)
+    setNotice("")
+    setReviewing(false)
+    setMeasured(undefined)
+  }
   const reset = () => {
+    clearReview()
     active()?.abort()
     setActive(undefined)
     setProgress("")
@@ -80,8 +98,10 @@ export function useAutomaticVerification(session: Session) {
     setProblem("")
   }
   const stop = () => {
-    if (!runningFull()) return reset()
+    if (!runningFull() && !reviewing()) return reset()
     active()?.abort()
+    if (reviewing()) setNotice("AI review stopped. Checks retained.")
+    setReviewing(false)
     setActive(undefined)
     setRunningFull(false)
     setProgress("")
@@ -90,11 +110,67 @@ export function useAutomaticVerification(session: Session) {
   const identity = createMemo(() => JSON.stringify([session.id(), session.directory()]))
   createEffect(on(identity, reset, { defer: true }))
   const warn = (message: string) => toast.show({ variant: "warning", message })
+  const evaluate = async (goal: Task, controller: AbortController) => {
+    const model = session.model()
+    setTask(goal)
+    setReview(undefined)
+    setNotice("")
+    setReviewing(true)
+    setProgress("Reviewing task requirements…")
+    try {
+      if (!model || !current()) return setNotice("Review unavailable. Check the model and start a fresh comparison.")
+      const result = await reviewTask(
+        client.api,
+        {
+          sessionID: session.id(),
+          model,
+          task: goal,
+          checks: [...(after() ?? []), ...(full() ?? [])],
+          warnings: warnings(),
+        },
+        AbortSignal.any([controller.signal, AbortSignal.timeout(60000)]),
+      )
+      if (!controller.signal.aborted && current()) setReview(result)
+    } catch {
+      if (!controller.signal.aborted) setNotice("AI review unavailable or invalid. Checks retained · /verify review")
+    } finally {
+      if (active() === controller) {
+        setReviewing(false)
+        setActive(undefined)
+        setProgress("")
+      }
+    }
+  }
+  const askReview = (text?: string) => {
+    if (!current() || active()) return warn("Complete a fresh /verify comparison first.")
+    const goal = text ? { ...task(), text, end: latest() } : task()
+    if (!goal) return warn("Provide the task with /verify review <task>.")
+    const start = snapshot()
+    dialog.replace(() => (
+      <DialogConfirm
+        title="Review task with AI?"
+        message={
+          "Send the task, session diff and check evidence to " +
+          (session.model()?.id ?? "the selected model") +
+          ". One read-only review uses model quota.\n\n" +
+          goal.text.slice(0, 220)
+        }
+        label={{ confirm: "Review" }}
+        onConfirm={() => {
+          if (active() || !current() || start !== snapshot()) return
+          const controller = new AbortController()
+          setActive(controller)
+          void evaluate(goal, controller)
+        }}
+      />
+    ))
+  }
   const run = async (
     input?: Plan | { workspace?: string; options: CheckOptions },
     previous?: Snapshot,
     target?: string,
     changes: string[] = [],
+    withReview = false,
   ) => {
     const plan = input && "signature" in input ? input : undefined
     const standalone = !!input?.options.full
@@ -129,6 +205,9 @@ export function useAutomaticVerification(session: Session) {
           ...current.notices,
           ...(current.targets.length ? current.reasons.slice(0, 2) : []),
           ...(current.reasons.length > 2 ? ["More matches in Details."] : []),
+          ...(withReview
+            ? ["AI review · send the task, diff and checks to the session model after edits. Uses model quota."]
+            : []),
           "",
           standalone
             ? "Run once on the current code. No full baseline. Only approve a trusted project."
@@ -140,7 +219,8 @@ export function useAutomaticVerification(session: Session) {
             message={lines.join("\n")}
             label={{ confirm: standalone ? "Run full tests" : "Run checks" }}
             onConfirm={() => {
-              if (id === session.id() && directory === session.directory() && original === snapshot()) void run(current)
+              if (id === session.id() && directory === session.directory() && original === snapshot())
+                void run(current, undefined, undefined, [], withReview)
             }}
           />
         ))
@@ -156,6 +236,7 @@ export function useAutomaticVerification(session: Session) {
         return
       }
       if (!previous && !standalone) {
+        clearReview()
         setSnapshot(undefined)
         setAfter(undefined)
         setFull(undefined)
@@ -164,7 +245,11 @@ export function useAutomaticVerification(session: Session) {
       }
       const tests = await selectedTests(client.api, plan, discovery)
       if (signal.aborted) return
-      if (standalone) setFull(undefined)
+      if (standalone) {
+        setFull(undefined)
+        setReview(undefined)
+        setNotice("")
+      }
       const phase = standalone ? "Full tests" : previous ? "After" : "Before"
       const results = await runProjectChecks(client.api, plan, signal, (command, index) => {
         clearInterval(timer)
@@ -188,6 +273,7 @@ export function useAutomaticVerification(session: Session) {
         update()
         timer = setInterval(update, 1000)
       })
+      clearInterval(timer)
       if (signal.aborted) return
       if (standalone) {
         setFull(results)
@@ -204,8 +290,13 @@ export function useAutomaticVerification(session: Session) {
         }
         setEdits(review)
         setMessageID(target)
+        setMeasured(latest())
         setAfter(compareProjectChecks(previous.before, results))
-      } else setSnapshot({ plan, before: results, boundary: session.messages().at(-1)?.id, tests })
+        const goal = taskSince(session.messages(), previous.boundary)
+        setTask(goal)
+        if (previous.review && goal) await evaluate(goal, controller)
+        if (previous.review && !goal) setNotice("No task text found · /verify review <task>")
+      } else setSnapshot({ plan, before: results, boundary: latest(), tests, review: withReview })
     } catch (error) {
       if (signal.aborted) return
       if (!standalone) setProblem("Verification incomplete. Run /verify new.")
@@ -237,7 +328,7 @@ export function useAutomaticVerification(session: Session) {
     const summary = executionSummary(changes)
     if (summary.edited) void run(start.plan, start, changes.at(-1)?.id, testEdits(summary.details))
   })
-  const canRunFull = () => !!snapshot()?.plan.targets.length && !!after() && !problem() && !active()
+  const canRunFull = () => !!snapshot()?.plan.targets.length && current() && !active()
   const runFull = (seconds?: number) => {
     const start = snapshot()
     if (!start || !canRunFull()) return warn("Finish a targeted comparison with /verify smart first.")
@@ -253,6 +344,7 @@ export function useAutomaticVerification(session: Session) {
           start={start}
           after={after()}
           warnings={warnings()}
+          review={review()}
           full={full()}
           runFull={canRunFull() ? runFull : undefined}
         />
@@ -268,7 +360,10 @@ export function useAutomaticVerification(session: Session) {
   }
   const command = (input?: string) => {
     dialog.clear()
-    const raw = input?.trim() ?? ""
+    const value = input?.trim() ?? ""
+    if (value === "review" || value.startsWith("review ")) return askReview(value.slice(6).trim())
+    const withReview = /(?:^|\s)--review(?:\s|$)/.test(value)
+    const raw = value.replace(/(?:^|\s)--review(?=\s|$)/, "").trim()
     const timeout = /(?:^|\s)--timeout\s+(\d+)$/.exec(raw)
     const action = timeout ? raw.slice(0, timeout.index).trim() : raw
     const seconds = timeout ? Number(timeout[1]) : undefined
@@ -284,10 +379,16 @@ export function useAutomaticVerification(session: Session) {
       const last = messages.findLastIndex((message) => message.type === "user")
       const sources = paths.length ? paths : executionSummary(messages.slice(Math.max(0, last))).files
       if (!sources.length) return warn("Specify a file, e.g. /verify smart src/parser.ts")
-      return void run({ options: { sources, seconds } })
+      return void run({ options: { sources, seconds } }, undefined, undefined, [], withReview)
     }
-    if (!action && !timeout && snapshot() && !problem()) return show()
-    void run({ workspace: action && action !== "new" ? action : undefined, options: { seconds } })
+    if (!withReview && !action && !timeout && snapshot() && !problem()) return show()
+    void run(
+      { workspace: action && action !== "new" ? action : undefined, options: { seconds } },
+      undefined,
+      undefined,
+      [],
+      withReview,
+    )
   }
   const combined = createMemo(() => [...(after() ?? []), ...(full() ?? [])])
   const forMessage = (id: string) => (id === messageID() ? combined() : undefined)
@@ -305,6 +406,11 @@ export function useAutomaticVerification(session: Session) {
     forMessage,
     runFull,
     canRunFull,
+    review,
+    notice,
+    askReview,
+    current,
+    reviewForMessage: (id: string) => (id === messageID() ? review() : undefined),
   }
 }
 
@@ -365,6 +471,15 @@ export function VerificationDock(props: { state: ReturnType<typeof useAutomaticV
             </text>
           )}
         </Show>
+        <Show when={!state.progress() && state.after() && !state.current() && !state.problem()}>
+          <text fg={theme.text.feedback.warning.base}>Earlier result · /verify new</text>
+        </Show>
+        <Show when={!state.progress() && state.current() && state.review()}>
+          {(review) => <ReviewTitle review={review()} />}
+        </Show>
+        <Show when={!state.progress() && state.notice()}>
+          <text fg={theme.text.feedback.warning.base}>{state.notice()}</text>
+        </Show>
         <box flexDirection="row" gap={2} flexWrap="wrap">
           <Show when={state.snapshot() && !state.progress()}>
             <text fg={theme.text.action.primary.focused} onMouseUp={state.show}>
@@ -380,6 +495,11 @@ export function VerificationDock(props: { state: ReturnType<typeof useAutomaticV
                 [Run full tests]
               </text>
             </Show>
+            <Show when={state.current() && !state.review()}>
+              <text fg={theme.text.action.primary.focused} onMouseUp={() => state.askReview()}>
+                [AI review]
+              </text>
+            </Show>
           </Show>
           <text fg={theme.text.muted} onMouseUp={state.stop}>
             {state.progress() ? "[Stop]" : "[Clear]"}
@@ -392,6 +512,7 @@ export function VerificationDock(props: { state: ReturnType<typeof useAutomaticV
 
 function VerificationReport(props: {
   start: Snapshot
+  review?: TaskReview
   after?: CheckResult[]
   warnings: string[]
   full?: CheckResult[]
@@ -429,6 +550,7 @@ function VerificationReport(props: {
             </Show>
           </box>
           <TestWarnings warnings={props.warnings} />
+          <Show when={props.review}>{(review) => <ReviewDetails review={review()} />}</Show>
           <CheckDetails
             items={props.after ?? props.start.before}
             before={props.after ? props.start.before : undefined}

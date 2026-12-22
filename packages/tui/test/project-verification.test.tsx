@@ -228,6 +228,9 @@ function render(outputs?: string[], smart = false, exits?: number[]) {
   const config = { scripts: { test: smart ? "bun test" : "node test.js", build: "tsc" } }
   const limits: number[] = []
   const target = { content: "test('parser', () => {})", present: true }
+  const reviews: string[] = []
+  const answers: string[] = []
+  const diffs: (string | null)[][] = []
   const app = createAppFixture({
     args: { sessionID },
     height: 44,
@@ -241,6 +244,17 @@ function render(outputs?: string[], smart = false, exits?: number[]) {
       if (decodeURIComponent(path) === "/api/fs/read/test/parser.test.ts") return new Response(target.content)
       if (path === "/api/session") return json({ data: [session], cursor: {} })
       if (path === "/api/session/" + sessionID) return json({ data: session })
+      if (path === "/api/session/" + sessionID + "/diff") {
+        diffs.push([url.searchParams.get("from"), url.searchParams.get("to")])
+        return json({
+          data: [{ file: "src/a.ts", patch: "+ email.toLowerCase()", status: "modified", additions: 1, deletions: 0 }],
+        })
+      }
+      if (path === "/api/experimental/generate/text") {
+        const body = await request.json()
+        reviews.push(body.prompt)
+        return json({ data: { text: answers.shift() ?? "invalid" } })
+      }
       if (path.startsWith("/api/session/" + sessionID + "/")) return json({ data: [], cursor: {} })
       if (path === "/api/shell" && request.method === "POST") {
         const body = await request.json()
@@ -266,7 +280,7 @@ function render(outputs?: string[], smart = false, exits?: number[]) {
       if (path === "/api/model") return json({ location, data: [{ ...model, name: "Model", variants: [] }] })
     },
   })
-  return { app, calls, config, limits, target }
+  return { app, calls, config, limits, target, reviews, answers, diffs }
 }
 
 type Setup = Awaited<ReturnType<typeof createAppFixture>>
@@ -362,15 +376,28 @@ test("does not run modified package scripts against an approved baseline", async
   expect(calls.length).toBe(2)
 })
 
-function emitEdit(setup: Setup, path = "src/a.ts") {
-  const assistantMessageID = "msg_verify"
+function emitEdit(setup: Setup, path = "src/a.ts", prompt?: { id: string; text: string }, offset = 0) {
+  const assistantMessageID = "msg_verify" + offset
   const step = { sessionID, assistantMessageID }
   const tool = { ...step, id: "call_a" }
-  const event = (seq: number) => ({
-    id: "evt_" + seq,
-    created: seq,
-    durable: { aggregateID: sessionID, seq, version: 1 as const },
+  const event = (index: number) => ({
+    id: "evt_" + (index + offset),
+    created: index + offset,
+    durable: { aggregateID: sessionID, seq: index + offset, version: 1 as const },
   })
+  if (prompt) {
+    setup.events.emit({
+      ...event(1),
+      type: "session.inbox.enqueued",
+      data: {
+        sessionID,
+        inboxID: prompt.id,
+        item: { type: "user", payload: { text: prompt.text }, delivery: "steer" },
+      },
+    })
+    setup.events.emit({ ...event(2), type: "session.inbox.delivered", data: { sessionID, inboxID: prompt.id } })
+    offset += 2
+  }
   setup.events.emit({ ...event(1), type: "session.execution.started", data: { sessionID } })
   setup.events.emit({ ...event(2), type: "session.step.started", data: { ...step, agent: "build", model, started: 2 } })
   setup.events.emit({ ...event(3), type: "session.tool.input.started", data: { ...tool, name: "edit" } })
@@ -407,6 +434,67 @@ test("an unverified turn opens a preview without executing project commands", as
   const preview = await setup.waitForFrame((frame) => frame.includes("Verify this project?"))
   expect(preview).toContain("npm run test")
   expect(calls).toEqual([])
+})
+
+const login = { id: "msg_login", text: "Allow uppercase email at login" }
+const passedLogin = "(pass) uppercase login [1.2ms]\n1 pass\n0 fail\nRan 1 test across 1 file."
+const failedLogin = "(fail) uppercase login\n0 pass\n1 fail\nRan 1 test across 1 file."
+const answer = (status: string) =>
+  JSON.stringify({
+    requirements: [
+      {
+        requirement: "Uppercase email",
+        status,
+        reason: "Check email normalization",
+        evidence: ["D1", "C1"],
+        test: "uppercase login",
+      },
+    ],
+    next: "Exercise the login flow",
+  })
+
+test("opt-in review inspects only the new turn and links named proof in the report", async () => {
+  const { app, calls, answers, reviews, diffs } = render([failedLogin, "", passedLogin, ""], false, [1, 0, 0, 0])
+  answers.push(answer("verified"))
+  await using setup = await app
+  await setup.waitForFrame((frame) => frame.includes("Local checks"))
+  await slash(setup, "/verify --review")
+  await setup.waitForFrame((frame) => frame.includes("Uses model quota"))
+  setup.mockInput.pressEnter()
+  await setup.waitForFrame((frame) => frame.includes("Before · 1 passed"), { maxPasses: 150 })
+  expect(reviews).toHaveLength(0)
+  emitEdit(setup, "src/a.ts", login)
+  await setup.waitForFrame((frame) => frame.includes("Task verified"), { maxPasses: 150 })
+  expect(calls).toHaveLength(4)
+  expect(diffs).toEqual([[login.id, login.id]])
+  expect(reviews).toHaveLength(1)
+  expect(reviews[0]).toContain(login.text)
+  expect(reviews[0]).toContain("email.toLowerCase")
+  await slash(setup, "/verify")
+  const report = await setup.waitForFrame((frame) => frame.includes("AI REVIEW"))
+  expect(report).toContain("Verified · Uppercase email")
+  expect(report).toContain("Passed · uppercase login")
+  expect(report).toContain("D1 · src/a.ts")
+})
+
+test("ordinary checks use no AI and an invalid review never erases the comparison", async () => {
+  const { app, calls, reviews } = render()
+  await using setup = await app
+  await baseline(setup, calls)
+  emitEdit(setup, "src/a.ts", login)
+  await setup.waitForFrame((frame) => frame.includes("[AI review]"), { maxPasses: 150 })
+  expect(reviews).toHaveLength(0)
+  await slash(setup, "/verify review")
+  await setup.waitForFrame((frame) => frame.includes("Review task with AI?"))
+  setup.mockInput.pressEscape()
+  await setup.waitForFrame((frame) => !frame.includes("Review task with AI?"))
+  expect(reviews).toHaveLength(0)
+  await slash(setup, "/verify review")
+  await setup.waitForFrame((frame) => frame.includes("Review task with AI?"))
+  setup.mockInput.pressEnter()
+  const frame = await setup.waitForFrame((frame) => frame.includes("AI review unavailable"), { maxPasses: 150 })
+  expect(frame).toContain("After · 1 passed · 1 failed")
+  expect(reviews).toHaveLength(1)
 })
 
 test("after an edited agent turn checks run once without another prompt", async () => {

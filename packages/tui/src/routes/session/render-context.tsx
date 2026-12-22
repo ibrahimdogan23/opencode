@@ -9,6 +9,7 @@ import type { createTimelineAnchors } from "./anchors"
 import type { FindMatch, FindPart } from "./find"
 import type { GroupKind } from "./grouping/session"
 import type { CheckResult } from "./verification"
+import type { TaskReview } from "./task-review"
 
 export type PendingAction = "steer" | "queue" | "cancel"
 
@@ -32,6 +33,7 @@ export const context = createContext<{
   /** True when the session has no idle markers, so turn footers end at the next prompt. */
   legacyTurns: () => boolean
   projectChecks?: (messageID: string) => CheckResult[] | undefined
+  review?: (messageID: string) => TaskReview | undefined
   previewChecks?: () => void
   config: ReturnType<typeof useConfig>["data"]
   mutatePending: (action: PendingAction, inboxID: string) => Promise<boolean>

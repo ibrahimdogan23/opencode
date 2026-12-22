@@ -10,6 +10,8 @@ import { stringWidth } from "../../util/string-width"
 import { shortPath } from "./change-summary"
 import { executionSummary } from "./execution-summary"
 import { integrityWarnings, testEdits } from "./test-integrity"
+import type { TaskReview } from "./task-review"
+import { ReviewDetails, ReviewTitle } from "./task-review-view"
 
 const labels = { added: "Added", deleted: "Deleted", modified: "Modified", written: "Written" }
 
@@ -147,6 +149,7 @@ export function ExecutionSummary(props: {
   steps: readonly SessionMessageInfo[]
   width: number
   projectChecks?: CheckResult[]
+  review?: TaskReview
   previewChecks?: () => void
 }) {
   const theme = useTheme()
@@ -225,6 +228,7 @@ export function ExecutionSummary(props: {
           {stats()}
           <span style={{ fg: theme.text.muted }}>{hint()}</span>
         </text>
+        <Show when={!expanded() && props.review}>{(review) => <ReviewTitle review={review()} />}</Show>
         <Show when={!expanded() && focus()}>
           <text fg={theme.text.base} onMouseUp={toggle}>
             {focus()}
@@ -247,6 +251,7 @@ export function ExecutionSummary(props: {
               </box>
             </Show>
             <TestWarnings warnings={warnings()} />
+            <Show when={props.review}>{(review) => <ReviewDetails review={review()} />}</Show>
             <Show when={props.projectChecks}>
               {(results) => (
                 <CheckDetails

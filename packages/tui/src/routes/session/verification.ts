@@ -20,6 +20,7 @@ type Run = {
   assertion?: string
   excerpt?: string[]
   failuresByName?: string[]
+  passesByName?: string[]
 }
 type Moment = { time: number; order: number }
 

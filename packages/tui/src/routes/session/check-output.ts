@@ -56,5 +56,15 @@ export function testOutput(lines: string[], exit: number | undefined, truncated:
   const ids = result.ids.length === result.totals.failed ? result.ids : [...new Set(result.ids)]
   const complete =
     !truncated && ids.length === result.totals.failed && ids.every((id) => id.length <= 240 && safeLine(id))
-  return { totals: result.totals, failuresByName: complete ? ids : undefined }
+  const passed = lines.flatMap((line) => {
+    const name =
+      /^\(pass\) (.+?)(?: \[[\d.]+(?:ms|s|µs)\])?$/.exec(line)?.[1] ??
+      /^([\w./-]+\.py::\S+) PASSED(?:\s+\[.*\])?$/.exec(line)?.[1]
+    return name && name.length <= 180 && safeLine(name) ? [name] : []
+  })
+  return {
+    totals: result.totals,
+    failuresByName: complete ? ids : undefined,
+    passesByName: passed.length && passed.length <= result.totals.passed ? passed.slice(0, 40) : undefined,
+  }
 }
