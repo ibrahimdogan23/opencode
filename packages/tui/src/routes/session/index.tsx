@@ -132,6 +132,10 @@ import { stringWidth } from "../../util/string-width"
 import { useArgs } from "../../context/args"
 import { withTimestampedFallback } from "@opencode/util/session-title-fallback"
 import { SessionTurn } from "@opencode/util/session-turn"
+import { ExecutionSummary } from "./execution-summary-view"
+import { RepairFeedback } from "./task-review-view"
+import { useAutomaticVerification, VerificationDock } from "./automatic-verification"
+import { followupChecks } from "./execution-summary"
 import { TextBoundary } from "@opencode/util/text-boundary"
 import { useSessionTabs, type ScrollAnchor } from "../../context/session-tabs"
 import { createSingleFlight } from "../../util/single-flight"
@@ -201,6 +205,13 @@ export function Session(props: {
   const promptRef = usePromptRef()
   const session = createMemo(() => data.session.get(route.sessionID))
   const messages = () => data.session.message.list(route.sessionID)
+  const verification = useAutomaticVerification({
+    id: () => route.sessionID,
+    model: () => session()?.model ?? messages().findLast((item) => item.type === "assistant")?.model,
+    directory: () => session()?.location.directory,
+    busy: () => data.session.status(route.sessionID) === "running",
+    messages,
+  })
   const messageIndexes = createMemo(() => new Map(messages().map((message, index) => [message.id, index])))
   const legacy = createMemo(() => SessionTurn.legacy(messages()))
   const messagesBeforeRevert = () => {
@@ -1320,6 +1331,13 @@ export function Session(props: {
 
   const baseCommands = createMemo(() => [
     {
+      title: "Verify project · smart [file] · full · --review · fix · --auto · stop",
+      id: "session.verify",
+      group: "Session",
+      slash: { name: "verify", arguments: true as const },
+      run: verification.command,
+    },
+    {
       title: "Rename session",
       id: "session.rename",
       group: "Session",
@@ -1828,6 +1846,9 @@ export function Session(props: {
         models,
         messageIndex: (messageID) => messageIndexes().get(messageID),
         legacyTurns: legacy,
+        projectChecks: verification.forMessage,
+        review: verification.reviewForMessage,
+        previewChecks: () => verification.command("new"),
         config,
         mutatePending,
         pendingDelivery: (inboxID) => pendingDeliveries().get(inboxID),
@@ -1935,6 +1956,7 @@ export function Session(props: {
               </Show>
             </box>
             <box flexShrink={0}>
+              <VerificationDock state={verification} />
               <Show when={!composer.open && !disabled() && queuedPrompts().length > 0}>
                 <QueuedPromptDock prompts={queuedPrompts()} onOpen={openQueuedPrompts} />
               </Show>
@@ -2431,6 +2453,18 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
         </Switch>
       </Show>
       <AssistantRetry retry={props.message.retry} />
+      <Show when={!props.message.retry && props.message.time.completed !== undefined}>
+        <ExecutionSummary
+          width={ctx.width}
+          projectChecks={ctx.projectChecks?.(props.message.id)}
+          review={ctx.review?.(props.message.id)}
+          previewChecks={ctx.previewChecks}
+          steps={[
+            ...SessionTurn.turnSteps(messages(), props.message, turn()),
+            ...followupChecks(messages(), turn().index),
+          ]}
+        />
+      </Show>
       <box paddingLeft={3} marginTop={props.message.retry || (props.message.error && !interrupted()) ? 1 : 0}>
         <text>
           <span style={{ fg: props.message.error ? theme.text.muted : local.agent.color(props.message.agent) }}>
@@ -2799,6 +2833,7 @@ function ShellMessage(props: { message: Extract<SessionMessageInfo, { type: "she
 
 function UserMessage(props: { message: SessionMessageUser }) {
   const ctx = use()
+  const repair = () => props.message.metadata?.verificationRepair === true && !ctx.find?.pattern()
   const newDesigns = useNewDesigns()
   const richMedia = useRichMedia()
   const data = useData()
@@ -2848,6 +2883,11 @@ function UserMessage(props: { message: SessionMessageUser }) {
             if (renderer.getSelection()?.getSelectedText()) return
             // The app opens the clicked link.
             if (clickedLink(renderer, event)) return
+            if (repair() && !delivery()) {
+              const text = props.message.text
+              dialog.replace(() => <RepairFeedback text={text} />, undefined, { size: "large" })
+              return
+            }
             if (delivery() === "steer") {
               dialog.replace(() => (
                 <DialogSelect
@@ -2875,10 +2915,17 @@ function UserMessage(props: { message: SessionMessageUser }) {
           backgroundColor={hover() ? theme.decrease(theme.background.raised.base) : theme.background.raised.base}
           flexShrink={0}
         >
-          <FindText
-            part={{ messageID: props.message.id, partID: "message", text: props.message.text }}
-            fg={theme.text.base}
-          />
+          <Show when={repair() && !delivery()}>
+            <text fg={theme.text.action.primary.focused}>
+              {props.message.text.split("\n")[0].slice(0, 110) + "  [Show feedback]"}
+            </text>
+          </Show>
+          <Show when={!repair() || delivery()}>
+            <FindText
+              part={{ messageID: props.message.id, partID: "message", text: props.message.text }}
+              fg={theme.text.base}
+            />
+          </Show>
           <Show when={skills().length}>
             <box flexDirection="row" paddingTop={1} gap={1} flexWrap="wrap">
               <For each={skills()}>
@@ -3381,9 +3428,7 @@ function BlockTool(props: BlockToolProps) {
               <Show
                 when={props.spinner}
                 fallback={
-                  <text
-                    fg={permission() ? theme.text.feedback.warning.base : (props.headerColor ?? theme.text.muted)}
-                  >
+                  <text fg={permission() ? theme.text.feedback.warning.base : (props.headerColor ?? theme.text.muted)}>
                     {title()}
                   </text>
                 }

@@ -194,7 +194,7 @@ test("running work is active but not counted, and failed tools are counted", () 
     ],
     0,
   )
-  expect(summary).toEqual({ label: "1 read, 1 tool", active: true })
+  expect(summary).toEqual({ label: "1 read, 1 tool, 1 failed", active: true })
 })
 
 test("execute counts its finished nested calls instead of itself", () => {
@@ -216,7 +216,7 @@ test("execute counts its finished nested calls instead of itself", () => {
     },
   }
   expect(activitySummary([{ message, part: execute }], 0)).toEqual({
-    label: "2 reads, 1 tool",
+    label: "2 reads, 1 tool, 1 failed, 1 interrupted",
     active: false,
   })
 })

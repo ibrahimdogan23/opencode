@@ -57,6 +57,11 @@ export const experiments: Experiment[] = [
     description: "Inline video, a fullscreen media viewer and picture-in-picture",
     flag: "rich_media",
   },
+  {
+    id: "verification-test-generation",
+    title: "Suggest a test",
+    description: "Preview and approve an extra Bun example when verification finds weak test inputs",
+  },
 ]
 
 export function DialogExperiments() {

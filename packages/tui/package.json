@@ -7,6 +7,8 @@
   "license": "MIT",
   "scripts": {
     "test": "bun test --timeout 30000 --only-failures --parallel=2 --no-isolate",
+    "verify:demo": "bun ./script/verification/replay.ts",
+    "verify:test": "bun test --timeout 30000 ./test/task-review.test.ts ./test/project-verification.test.tsx ./test/session-activity-anchor.test.tsx ./test/cli/tui/execution-summary.test.ts ./test/cli/tui/session-grouping.test.ts ./test/cli/tui/session-rows.test.ts ./test/cli/tui/session-verbosity.test.ts ./test/verification-evidence.test.ts",
     "typecheck": "bun check --no-script -b",
     "typecheck:tsc": "tsc -b"
   },

@@ -99,16 +99,17 @@ const tall: SessionMessageInfo[] = [
   },
 ]
 
-async function withSession(run: (setup: Setup) => Promise<void>, history = messages) {
+async function withSession(run: (setup: Setup) => Promise<void>, history = messages, id = session.id) {
+  const active = { ...session, id }
   await using state = await tmpdir()
   const setup = await createTestRenderer({ width: 100, height: 30, kittyKeyboard: true, targetFps: 240, maxFps: 1000 })
   await setup.renderer.setupTerminal()
   setup.renderer.start()
   const calls = createFetch((url) => {
-    if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
-    if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
-    if (url.pathname === `/api/session/${session.id}/message`) return json({ data: history.toReversed(), cursor: {} })
-    if (url.pathname === `/api/session/${session.id}/inbox` || url.pathname === `/api/session/${session.id}/permission`)
+    if (url.pathname === "/api/session") return json({ data: [active], cursor: {} })
+    if (url.pathname === `/api/session/${id}`) return json({ data: active })
+    if (url.pathname === `/api/session/${id}/message`) return json({ data: history.toReversed(), cursor: {} })
+    if (url.pathname === `/api/session/${id}/inbox` || url.pathname === `/api/session/${id}/permission`)
       return json({ data: [] })
   }, createEventStream())
   const server = Bun.serve({ port: 0, idleTimeout: 0, fetch: (request) => calls.fetch(request) })
@@ -123,7 +124,7 @@ async function withSession(run: (setup: Setup) => Promise<void>, history = messa
         update: async () => ({}),
       },
       packages: { prepare: async () => ({ directory: "" }) },
-      args: { sessionID: session.id },
+      args: { sessionID: id },
       terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: ready.resolve }),
       log: () => {},
     }).pipe(Effect.provide(Global.layerWith({ state: state.path })), Effect.provide(FileSystem.layerNoop({}))),
@@ -143,6 +144,114 @@ async function withSession(run: (setup: Setup) => Promise<void>, history = messa
 }
 
 const lines = (frame: string) => frame.split("\n")
+
+test.each([44, 100])("shows the last check and later edits across steps at %i columns", async (width) => {
+  const history: SessionMessageInfo[] = [
+    { type: "user", id: "u", text: "Fix parser", time: { created: 1 } },
+    {
+      type: "assistant",
+      agent: "build",
+      model,
+      id: "one",
+      time: { created: 2, completed: 5 },
+      finish: "tool-calls",
+      content: [
+        {
+          type: "tool",
+          id: "t",
+          name: "shell",
+          time: { created: 3, completed: 4 },
+          state: {
+            status: "completed",
+            input: { command: "bun test" },
+            metadata: { exit: 0 },
+            content: [{ type: "text", text: "ok" }],
+          },
+        },
+        { type: "text", text: "Checking another case" },
+      ],
+    },
+    {
+      type: "assistant",
+      agent: "build",
+      model,
+      id: "two",
+      time: { created: 6, completed: 12 },
+      finish: "stop",
+      content: [
+        {
+          type: "tool",
+          id: "e",
+          name: "edit",
+          time: { created: 7, completed: 8 },
+          state: { status: "completed", input: { path: "parser.ts" }, content: [{ type: "text", text: "ok" }] },
+        },
+        {
+          type: "tool",
+          id: "b",
+          name: "shell",
+          time: { created: 9, completed: 10 },
+          state: {
+            status: "completed",
+            input: { command: "npm run build" },
+            metadata: { exit: 1 },
+            content: [
+              { type: "text", text: "Running compiler\nsrc/parser.ts:7: error TS2305\nError: password=private" },
+            ],
+          },
+        },
+        { type: "text", text: "Updated the parser." },
+      ],
+    },
+  ]
+  await withSession(
+    async (setup) => {
+      setup.resize(width, 48)
+      await setup.renderOnce()
+      await setup.waitForFrame((frame) => frame.includes("+ 1 file changed"))
+      await setup.waitForVisualIdle({ quietFrames: 3 })
+      const frame = setup.captureCharFrame()
+      expect(frame).toContain("Build failed")
+      expect(frame).toContain("[Details]")
+      expect(frame).not.toContain("[Prepare rerun]")
+      setup.renderer.clearSelection()
+      await setup.mockMouse.click(7, rowOf(frame, "1 file changed"))
+      await setup.waitForFrame((next) => next.includes("− 1 file changed") && next.includes("parser.ts"))
+      const expanded = setup.captureCharFrame()
+      expect(expanded).toContain("Tests passed · earlier run")
+      expect(expanded).toContain("[Hide]")
+      expect(expanded).toMatch(/Tests +outdated/)
+      expect(expanded).not.toContain("BEFORE")
+      expect(expanded).toContain("CHANGES")
+      expect(expanded).toContain("parser.ts changed after")
+      expect(expanded).toContain("[Prepare rerun] bun test")
+      expect(expanded).toContain("Build failed (exit 1)")
+      expect(expanded).toContain("[Prepare rerun] npm run build")
+      expect(expanded).toContain("src/parser.ts:7 · error TS2305")
+      expect(expanded).not.toContain("Running compiler")
+      setup.renderer.clearSelection()
+      await setup.mockMouse.click(8, rowOf(expanded, "[Show output excerpt]"))
+      await setup.waitForFrame((next) => next.includes("Running compiler"))
+      expect(setup.captureCharFrame()).not.toContain("password=private")
+      setup.renderer.clearSelection()
+      await setup.mockMouse.click(8, rowOf(setup.captureCharFrame(), "[Hide output]"))
+      await setup.waitForFrame((next) => !next.includes("Running compiler"))
+      setup.renderer.clearSelection()
+      await setup.mockMouse.click(8, rowOf(expanded, "[Prepare rerun] bun test"))
+      await setup.waitForFrame((next) => next.includes("Shell") && next.split("bun test").length >= 3)
+      setup.renderer.clearSelection()
+      await setup.mockMouse.click(8, rowOf(setup.captureCharFrame(), "[Prepare rerun] npm run build"))
+      await setup.waitForVisualIdle({ quietFrames: 3 })
+      expect(setup.captureCharFrame().split("bun test").length).toBeGreaterThanOrEqual(3)
+      setup.renderer.clearSelection()
+      await setup.mockMouse.click(7, rowOf(setup.captureCharFrame(), "1 file changed"))
+      await setup.waitForFrame((next) => next.includes("+ 1 file changed") && !next.includes("[Prepare rerun]"))
+    },
+    history,
+    // The prepared shell draft survives a renderer restart for the same session.
+    "ses_verify_" + width + "_" + crypto.randomUUID(),
+  )
+})
 const rowOf = (frame: string, label: string) => lines(frame).findIndex((line) => line.includes(label))
 
 /** Clicks the summary and returns its row in every frame rendered afterwards. */

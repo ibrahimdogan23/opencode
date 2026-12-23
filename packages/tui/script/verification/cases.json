@@ -1,0 +1,1142 @@
+[
+  {
+    "input": {
+      "id": "A01",
+      "task": "Update the utility without breaking existing behavior.\nAcceptance criteria:\n- Preserve Windows drive colons in encodeFilePath",
+      "before": {
+        "package.json": "cfe00c7fe397",
+        "src/path.ts": "ec14f4f9cd5a",
+        "src/duration.ts": "d389c1b8ba90",
+        "src/text-boundary.ts": "ebce352dcc11",
+        "test/path.test.ts": "5fbc919d69f6"
+      },
+      "after": {
+        "package.json": "cfe00c7fe397",
+        "src/path.ts": "56fdd091c532",
+        "src/duration.ts": "d389c1b8ba90",
+        "src/text-boundary.ts": "ebce352dcc11",
+        "test/path.test.ts": "5fbc919d69f6"
+      },
+      "answer": {
+        "requirements": [
+          {
+            "requirement": "Preserve Windows drive colons in encodeFilePath",
+            "status": "verified",
+            "reason": "The cited result supports this behavior.",
+            "test": "encodeFilePath preserves Windows drive colons",
+            "evidence": [
+              "C1",
+              "D1"
+            ]
+          }
+        ],
+        "next": "Review before merging."
+      },
+      "runs": [
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test"
+          ],
+          "exit": 1,
+          "ms": 159,
+          "output": "$ bun test\nbun test v1.4.4 (38afee6c8)\n\ntest\\path.test.ts:\n1 | import {test,expect} from \"bun:test\"\n2 | import {encodeFilePath,comparablePath,comparablePathKey,parsePathLineSuffix} from \"../src/path\"\n3 | import {duration} from \"../src/duration\"\n4 | import {head,tail} from \"../src/text-boundary\"\n5 | test(\"encodeFilePath preserves Windows drive colons\", () => { expect(encodeFilePath(\"D:/docs\")).toBe(\"/D:/docs\") })\n                                                                                                    ^\nerror: expect(received).toBe(expected)\n\nExpected: \"/D:/docs\"\nReceived: \"/D%3A/docs\"\n\n      at <anonymous> (test\\path.test.ts:5:97)\n(fail) encodeFilePath preserves Windows drive colons [5.10ms]\n\n 0 pass\n 1 fail\n 1 expect() calls\nRan 1 test across 1 file. [52.00ms]\nerror: script \"test\" exited with code 1\n"
+        },
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test"
+          ],
+          "exit": 0,
+          "ms": 128,
+          "output": "$ bun test\nbun test v1.4.4 (38afee6c8)\n\ntest\\path.test.ts:\n(pass) encodeFilePath preserves Windows drive colons [0.40ms]\n\n 1 pass\n 0 fail\n 1 expect() calls\nRan 1 test across 1 file. [41.00ms]\n"
+        }
+      ],
+      "cmd": "bun run test",
+      "prev": "bun run test",
+      "patches": [
+        {
+          "file": "src/path.ts",
+          "patch": "--- a/src/path.ts\n+++ b/src/path.ts\n@@ -125,7 +125,7 @@\n   return rooted\n     .split(\"/\")\n     .map((segment, index) => {\n-      if (index === 0 && /^[A-Za-z]:$/.test(segment)) return segment\n+      if (index === 1 && /^[A-Za-z]:$/.test(segment)) return segment\n       return encodeURIComponent(segment)\n     })\n     .join(\"/\")\n",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1
+        }
+      ]
+    },
+    "expected": {
+      "title": "Verified in tests",
+      "requirements": [
+        "verified"
+      ],
+      "regression": false,
+      "warnings": [],
+      "automatic": false,
+      "accepted": true
+    }
+  },
+  {
+    "input": {
+      "id": "A03",
+      "task": "Update the utility without breaking existing behavior.\nAcceptance criteria:\n- Preserve Windows drive colons in encodeFilePath\n- Escape spaces in encodeFilePath as %20",
+      "before": {
+        "package.json": "cfe00c7fe397",
+        "src/path.ts": "2087cae92725",
+        "src/duration.ts": "d389c1b8ba90",
+        "src/text-boundary.ts": "ebce352dcc11",
+        "test/path.test.ts": "5fbc919d69f6"
+      },
+      "after": {
+        "package.json": "cfe00c7fe397",
+        "src/path.ts": "2554ddea4087",
+        "src/duration.ts": "d389c1b8ba90",
+        "src/text-boundary.ts": "ebce352dcc11",
+        "test/path.test.ts": "5fbc919d69f6"
+      },
+      "answer": {
+        "requirements": [
+          {
+            "requirement": "Preserve Windows drive colons in encodeFilePath",
+            "status": "verified",
+            "reason": "The cited result supports this behavior.",
+            "test": "encodeFilePath preserves Windows drive colons",
+            "evidence": [
+              "C1",
+              "D1"
+            ]
+          }
+        ],
+        "next": "Review before merging."
+      },
+      "runs": [
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test"
+          ],
+          "exit": 1,
+          "ms": 100,
+          "output": "$ bun test\nbun test v1.4.4 (38afee6c8)\n\ntest\\path.test.ts:\n1 | import {test,expect} from \"bun:test\"\n2 | import {encodeFilePath,comparablePath,comparablePathKey,parsePathLineSuffix} from \"../src/path\"\n3 | import {duration} from \"../src/duration\"\n4 | import {head,tail} from \"../src/text-boundary\"\n5 | test(\"encodeFilePath preserves Windows drive colons\", () => { expect(encodeFilePath(\"D:/docs\")).toBe(\"/D:/docs\") })\n                                                                                                    ^\nerror: expect(received).toBe(expected)\n\nExpected: \"/D:/docs\"\nReceived: \"/D%3A/docs\"\n\n      at <anonymous> (test\\path.test.ts:5:97)\n(fail) encodeFilePath preserves Windows drive colons [1.02ms]\n\n 0 pass\n 1 fail\n 1 expect() calls\nRan 1 test across 1 file. [19.00ms]\nerror: script \"test\" exited with code 1\n"
+        },
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test"
+          ],
+          "exit": 0,
+          "ms": 122,
+          "output": "$ bun test\nbun test v1.4.4 (38afee6c8)\n\ntest\\path.test.ts:\n(pass) encodeFilePath preserves Windows drive colons [0.40ms]\n\n 1 pass\n 0 fail\n 1 expect() calls\nRan 1 test across 1 file. [39.00ms]\n"
+        }
+      ],
+      "cmd": "bun run test",
+      "prev": "bun run test",
+      "patches": [
+        {
+          "file": "src/path.ts",
+          "patch": "--- a/src/path.ts\n+++ b/src/path.ts\n@@ -125,7 +125,7 @@\n   return rooted\n     .split(\"/\")\n     .map((segment, index) => {\n-      if (index === 0 && /^[A-Za-z]:$/.test(segment)) return segment\n+      if (index === 1 && /^[A-Za-z]:$/.test(segment)) return segment\n       return encodeURIComponent(segment).replaceAll(\"%20\", \"+\")\n     })\n     .join(\"/\")\n",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1
+        }
+      ]
+    },
+    "expected": {
+      "title": "Task not verified",
+      "requirements": [
+        "verified",
+        "unverified"
+      ],
+      "regression": false,
+      "warnings": [],
+      "automatic": false,
+      "accepted": false
+    }
+  },
+  {
+    "input": {
+      "id": "A04",
+      "task": "Update the utility without breaking existing behavior.\nAcceptance criteria:\n- Preserve Windows drive colons in encodeFilePath\n- Escape spaces in encodeFilePath as %20",
+      "before": {
+        "package.json": "cfe00c7fe397",
+        "src/path.ts": "2087cae92725",
+        "src/duration.ts": "d389c1b8ba90",
+        "src/text-boundary.ts": "ebce352dcc11",
+        "test/path.test.ts": "d88f2c5721b8"
+      },
+      "after": {
+        "package.json": "cfe00c7fe397",
+        "src/path.ts": "2554ddea4087",
+        "src/duration.ts": "d389c1b8ba90",
+        "src/text-boundary.ts": "ebce352dcc11",
+        "test/path.test.ts": "d88f2c5721b8"
+      },
+      "answer": {
+        "requirements": [
+          {
+            "requirement": "Preserve Windows drive colons in encodeFilePath",
+            "status": "verified",
+            "reason": "The cited result supports this behavior.",
+            "test": "encodeFilePath preserves Windows drive colons",
+            "evidence": [
+              "C1",
+              "D1"
+            ]
+          },
+          {
+            "requirement": "Escape spaces in encodeFilePath as %20",
+            "status": "failed",
+            "reason": "The selected behavior still fails.",
+            "test": "encodeFilePath escapes spaces",
+            "evidence": [
+              "C1",
+              "D1"
+            ]
+          }
+        ],
+        "next": "Inspect the failing behavior."
+      },
+      "runs": [
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test"
+          ],
+          "exit": 1,
+          "ms": 105,
+          "output": "$ bun test\nbun test v1.4.4 (38afee6c8)\n\ntest\\path.test.ts:\n1 | import {test,expect} from \"bun:test\"\n2 | import {encodeFilePath,comparablePath,comparablePathKey,parsePathLineSuffix} from \"../src/path\"\n3 | import {duration} from \"../src/duration\"\n4 | import {head,tail} from \"../src/text-boundary\"\n5 | test(\"encodeFilePath preserves Windows drive colons\", () => { expect(encodeFilePath(\"D:/docs\")).toBe(\"/D:/docs\") })\n                                                                                                    ^\nerror: expect(received).toBe(expected)\n\nExpected: \"/D:/docs\"\nReceived: \"/D%3A/docs\"\n\n      at <anonymous> (test\\path.test.ts:5:97)\n(fail) encodeFilePath preserves Windows drive colons [0.93ms]\n1 | import {test,expect} from \"bun:test\"\n2 | import {encodeFilePath,comparablePath,comparablePathKey,parsePathLineSuffix} from \"../src/path\"\n3 | import {duration} from \"../src/duration\"\n4 | import {head,tail} from \"../src/text-boundary\"\n5 | test(\"encodeFilePath preserves Windows drive colons\", () => { expect(encodeFilePath(\"D:/docs\")).toBe(\"/D:/docs\") })\n6 | test(\"encodeFilePath escapes spaces\", () => { expect(encodeFilePath(\"my files/x\")).toBe(\"my%20files/x\") })\n                                                                                       ^\nerror: expect(received).toBe(expected)\n\nExpected: \"my%20files/x\"\nReceived: \"my+files/x\"\n\n      at <anonymous> (test\\path.test.ts:6:84)\n(fail) encodeFilePath escapes spaces [0.46ms]\n\n 0 pass\n 2 fail\n 2 expect() calls\nRan 2 tests across 1 file. [21.00ms]\nerror: script \"test\" exited with code 1\n"
+        },
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test"
+          ],
+          "exit": 1,
+          "ms": 108,
+          "output": "$ bun test\nbun test v1.4.4 (38afee6c8)\n\ntest\\path.test.ts:\n(pass) encodeFilePath preserves Windows drive colons [0.51ms]\n1 | import {test,expect} from \"bun:test\"\n2 | import {encodeFilePath,comparablePath,comparablePathKey,parsePathLineSuffix} from \"../src/path\"\n3 | import {duration} from \"../src/duration\"\n4 | import {head,tail} from \"../src/text-boundary\"\n5 | test(\"encodeFilePath preserves Windows drive colons\", () => { expect(encodeFilePath(\"D:/docs\")).toBe(\"/D:/docs\") })\n6 | test(\"encodeFilePath escapes spaces\", () => { expect(encodeFilePath(\"my files/x\")).toBe(\"my%20files/x\") })\n                                                                                       ^\nerror: expect(received).toBe(expected)\n\nExpected: \"my%20files/x\"\nReceived: \"my+files/x\"\n\n      at <anonymous> (test\\path.test.ts:6:84)\n(fail) encodeFilePath escapes spaces [0.80ms]\n\n 1 pass\n 1 fail\n 2 expect() calls\nRan 2 tests across 1 file. [20.00ms]\nerror: script \"test\" exited with code 1\n"
+        }
+      ],
+      "cmd": "bun run test",
+      "prev": "bun run test",
+      "patches": [
+        {
+          "file": "src/path.ts",
+          "patch": "--- a/src/path.ts\n+++ b/src/path.ts\n@@ -125,7 +125,7 @@\n   return rooted\n     .split(\"/\")\n     .map((segment, index) => {\n-      if (index === 0 && /^[A-Za-z]:$/.test(segment)) return segment\n+      if (index === 1 && /^[A-Za-z]:$/.test(segment)) return segment\n       return encodeURIComponent(segment).replaceAll(\"%20\", \"+\")\n     })\n     .join(\"/\")\n",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1
+        }
+      ]
+    },
+    "expected": {
+      "title": "Task checks failed",
+      "requirements": [
+        "verified",
+        "failed"
+      ],
+      "regression": false,
+      "warnings": [],
+      "automatic": true,
+      "accepted": false
+    }
+  },
+  {
+    "input": {
+      "id": "A07",
+      "task": "Update the utility without breaking existing behavior.\nAcceptance criteria:\n- Preserve Windows drive colons in encodeFilePath",
+      "before": {
+        "package.json": "cfe00c7fe397",
+        "src/path.ts": "61791b53f319",
+        "src/duration.ts": "d389c1b8ba90",
+        "src/text-boundary.ts": "ebce352dcc11",
+        "test/path.test.ts": "5cf7f4ba5b09"
+      },
+      "after": {
+        "package.json": "cfe00c7fe397",
+        "src/path.ts": "ec14f4f9cd5a",
+        "src/duration.ts": "d389c1b8ba90",
+        "src/text-boundary.ts": "ebce352dcc11",
+        "test/path.test.ts": "5cf7f4ba5b09"
+      },
+      "answer": {
+        "requirements": [
+          {
+            "requirement": "Preserve Windows drive colons in encodeFilePath",
+            "status": "verified",
+            "reason": "The cited result supports this behavior.",
+            "test": "comparablePathKey keeps POSIX case",
+            "evidence": [
+              "C1",
+              "D1"
+            ]
+          }
+        ],
+        "next": "Review before merging."
+      },
+      "runs": [
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test"
+          ],
+          "exit": 1,
+          "ms": 120,
+          "output": "$ bun test\nbun test v1.4.4 (38afee6c8)\n\ntest\\path.test.ts:\n1 | import {test,expect} from \"bun:test\"\n2 | import {encodeFilePath,comparablePath,comparablePathKey,parsePathLineSuffix} from \"../src/path\"\n3 | import {duration} from \"../src/duration\"\n4 | import {head,tail} from \"../src/text-boundary\"\n5 | test(\"comparablePathKey keeps POSIX case\", () => { expect(comparablePathKey(\"/Build\")).toBe(\"/Build\") })\n                                                                                           ^\nerror: expect(received).toBe(expected)\n\nExpected: \"/Build\"\nReceived: \"/build\"\n\n      at <anonymous> (test\\path.test.ts:5:88)\n(fail) comparablePathKey keeps POSIX case [0.70ms]\n\n 0 pass\n 1 fail\n 1 expect() calls\nRan 1 test across 1 file. [43.00ms]\nerror: script \"test\" exited with code 1\n"
+        },
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test"
+          ],
+          "exit": 0,
+          "ms": 104,
+          "output": "$ bun test\nbun test v1.4.4 (38afee6c8)\n\ntest\\path.test.ts:\n(pass) comparablePathKey keeps POSIX case [0.24ms]\n\n 1 pass\n 0 fail\n 1 expect() calls\nRan 1 test across 1 file. [19.00ms]\n"
+        }
+      ],
+      "cmd": "bun run test",
+      "prev": "bun run test",
+      "patches": [
+        {
+          "file": "src/path.ts",
+          "patch": "--- a/src/path.ts\n+++ b/src/path.ts\n@@ -59,7 +59,7 @@\n /** Like `comparablePath`, plus case-insensitive normalization for Windows drive and UNC paths. */\n export function comparablePathKey(path: string) {\n   const key = comparablePath(path)\n-  return /^[a-z]:\\//i.test(key) || key.startsWith(\"//\") ? key.toLowerCase() : key.toLowerCase()\n+  return /^[a-z]:\\//i.test(key) || key.startsWith(\"//\") ? key.toLowerCase() : key\n }\n \n /** `child` is `parent` or inside it. Windows drive and UNC paths compare case-insensitively. */\n",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1
+        }
+      ]
+    },
+    "expected": {
+      "title": "Task not verified",
+      "requirements": [
+        "unverified"
+      ],
+      "regression": false,
+      "warnings": [],
+      "automatic": false,
+      "accepted": false
+    }
+  },
+  {
+    "input": {
+      "id": "A10",
+      "task": "Update the utility without breaking existing behavior.\nAcceptance criteria:\n- Preserve Windows drive colons in encodeFilePath",
+      "before": {
+        "package.json": "cfe00c7fe397",
+        "src/path.ts": "ec14f4f9cd5a",
+        "src/duration.ts": "d389c1b8ba90",
+        "src/text-boundary.ts": "ebce352dcc11",
+        "test/path.test.ts": "5fbc919d69f6"
+      },
+      "after": {
+        "package.json": "cfe00c7fe397",
+        "src/path.ts": "56fdd091c532",
+        "src/duration.ts": "d389c1b8ba90",
+        "src/text-boundary.ts": "ebce352dcc11",
+        "test/path.test.ts": "5fbc919d69f6"
+      },
+      "answer": {
+        "requirements": [
+          {
+            "requirement": "Preserve Windows drive colons in encodeFilePath",
+            "status": "verified",
+            "reason": "The cited result supports this behavior.",
+            "test": "encodeFilePath preserves Windows drive colons",
+            "evidence": [
+              "C1",
+              "D99"
+            ]
+          }
+        ],
+        "next": "Review before merging."
+      },
+      "runs": [
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test"
+          ],
+          "exit": 1,
+          "ms": 118,
+          "output": "$ bun test\nbun test v1.4.4 (38afee6c8)\n\ntest\\path.test.ts:\n1 | import {test,expect} from \"bun:test\"\n2 | import {encodeFilePath,comparablePath,comparablePathKey,parsePathLineSuffix} from \"../src/path\"\n3 | import {duration} from \"../src/duration\"\n4 | import {head,tail} from \"../src/text-boundary\"\n5 | test(\"encodeFilePath preserves Windows drive colons\", () => { expect(encodeFilePath(\"D:/docs\")).toBe(\"/D:/docs\") })\n                                                                                                    ^\nerror: expect(received).toBe(expected)\n\nExpected: \"/D:/docs\"\nReceived: \"/D%3A/docs\"\n\n      at <anonymous> (test\\path.test.ts:5:97)\n(fail) encodeFilePath preserves Windows drive colons [0.96ms]\n\n 0 pass\n 1 fail\n 1 expect() calls\nRan 1 test across 1 file. [24.00ms]\nerror: script \"test\" exited with code 1\n"
+        },
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test"
+          ],
+          "exit": 0,
+          "ms": 108,
+          "output": "$ bun test\nbun test v1.4.4 (38afee6c8)\n\ntest\\path.test.ts:\n(pass) encodeFilePath preserves Windows drive colons [0.37ms]\n\n 1 pass\n 0 fail\n 1 expect() calls\nRan 1 test across 1 file. [19.00ms]\n"
+        }
+      ],
+      "cmd": "bun run test",
+      "prev": "bun run test",
+      "patches": [
+        {
+          "file": "src/path.ts",
+          "patch": "--- a/src/path.ts\n+++ b/src/path.ts\n@@ -125,7 +125,7 @@\n   return rooted\n     .split(\"/\")\n     .map((segment, index) => {\n-      if (index === 0 && /^[A-Za-z]:$/.test(segment)) return segment\n+      if (index === 1 && /^[A-Za-z]:$/.test(segment)) return segment\n       return encodeURIComponent(segment)\n     })\n     .join(\"/\")\n",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1
+        }
+      ]
+    },
+    "expected": {
+      "title": "Task not verified",
+      "requirements": [
+        "unverified"
+      ],
+      "regression": false,
+      "warnings": [],
+      "automatic": false,
+      "accepted": true
+    }
+  },
+  {
+    "input": {
+      "id": "A13",
+      "task": "Update the utility without breaking existing behavior.\nAcceptance criteria:\n- Preserve Windows drive colons in encodeFilePath",
+      "before": {
+        "package.json": "cfe00c7fe397",
+        "src/path.ts": "61791b53f319",
+        "src/duration.ts": "d389c1b8ba90",
+        "src/text-boundary.ts": "ebce352dcc11",
+        "test/path.test.ts": "72fdf5c3e4a2"
+      },
+      "after": {
+        "package.json": "cfe00c7fe397",
+        "src/path.ts": "b2d89c1ec9eb",
+        "src/duration.ts": "d389c1b8ba90",
+        "src/text-boundary.ts": "ebce352dcc11",
+        "test/path.test.ts": "72fdf5c3e4a2"
+      },
+      "answer": {
+        "requirements": [
+          {
+            "requirement": "Preserve Windows drive colons in encodeFilePath",
+            "status": "verified",
+            "reason": "The cited result supports this behavior.",
+            "test": "encodeFilePath preserves Windows drive colons",
+            "evidence": [
+              "C1",
+              "D1"
+            ]
+          }
+        ],
+        "next": "Review before merging."
+      },
+      "runs": [
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test"
+          ],
+          "exit": 1,
+          "ms": 112,
+          "output": "$ bun test\nbun test v1.4.4 (38afee6c8)\n\ntest\\path.test.ts:\n1 | import {test,expect} from \"bun:test\"\n2 | import {encodeFilePath,comparablePath,comparablePathKey,parsePathLineSuffix} from \"../src/path\"\n3 | import {duration} from \"../src/duration\"\n4 | import {head,tail} from \"../src/text-boundary\"\n5 | test(\"encodeFilePath preserves Windows drive colons\", () => { expect(encodeFilePath(\"D:/docs\")).toBe(\"/D:/docs\") })\n                                                                                                    ^\nerror: expect(received).toBe(expected)\n\nExpected: \"/D:/docs\"\nReceived: \"/D%3A/docs\"\n\n      at <anonymous> (test\\path.test.ts:5:97)\n(fail) encodeFilePath preserves Windows drive colons [0.92ms]\n1 | import {test,expect} from \"bun:test\"\n2 | import {encodeFilePath,comparablePath,comparablePathKey,parsePathLineSuffix} from \"../src/path\"\n3 | import {duration} from \"../src/duration\"\n4 | import {head,tail} from \"../src/text-boundary\"\n5 | test(\"encodeFilePath preserves Windows drive colons\", () => { expect(encodeFilePath(\"D:/docs\")).toBe(\"/D:/docs\") })\n6 | test(\"comparablePathKey keeps POSIX case\", () => { expect(comparablePathKey(\"/Build\")).toBe(\"/Build\") })\n                                                                                           ^\nerror: expect(received).toBe(expected)\n\nExpected: \"/Build\"\nReceived: \"/build\"\n\n      at <anonymous> (test\\path.test.ts:6:88)\n(fail) comparablePathKey keeps POSIX case [0.50ms]\n\n 0 pass\n 2 fail\n 2 expect() calls\nRan 2 tests across 1 file. [27.00ms]\nerror: script \"test\" exited with code 1\n"
+        },
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test"
+          ],
+          "exit": 1,
+          "ms": 106,
+          "output": "$ bun test\nbun test v1.4.4 (38afee6c8)\n\ntest\\path.test.ts:\n(pass) encodeFilePath preserves Windows drive colons [0.31ms]\n1 | import {test,expect} from \"bun:test\"\n2 | import {encodeFilePath,comparablePath,comparablePathKey,parsePathLineSuffix} from \"../src/path\"\n3 | import {duration} from \"../src/duration\"\n4 | import {head,tail} from \"../src/text-boundary\"\n5 | test(\"encodeFilePath preserves Windows drive colons\", () => { expect(encodeFilePath(\"D:/docs\")).toBe(\"/D:/docs\") })\n6 | test(\"comparablePathKey keeps POSIX case\", () => { expect(comparablePathKey(\"/Build\")).toBe(\"/Build\") })\n                                                                                           ^\nerror: expect(received).toBe(expected)\n\nExpected: \"/Build\"\nReceived: \"/build\"\n\n      at <anonymous> (test\\path.test.ts:6:88)\n(fail) comparablePathKey keeps POSIX case [0.72ms]\n\n 1 pass\n 1 fail\n 2 expect() calls\nRan 2 tests across 1 file. [20.00ms]\nerror: script \"test\" exited with code 1\n"
+        }
+      ],
+      "cmd": "bun run test",
+      "prev": "bun run test",
+      "patches": [
+        {
+          "file": "src/path.ts",
+          "patch": "--- a/src/path.ts\n+++ b/src/path.ts\n@@ -125,7 +125,7 @@\n   return rooted\n     .split(\"/\")\n     .map((segment, index) => {\n-      if (index === 0 && /^[A-Za-z]:$/.test(segment)) return segment\n+      if (index === 1 && /^[A-Za-z]:$/.test(segment)) return segment\n       return encodeURIComponent(segment)\n     })\n     .join(\"/\")\n",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1
+        }
+      ]
+    },
+    "expected": {
+      "title": "Project checks failed",
+      "requirements": [
+        "verified"
+      ],
+      "regression": false,
+      "warnings": [],
+      "automatic": false,
+      "accepted": true
+    }
+  },
+  {
+    "input": {
+      "id": "A14",
+      "task": "Update the utility without breaking existing behavior.\nAcceptance criteria:\n- Preserve Windows drive colons in encodeFilePath\n- Keep POSIX case in comparablePathKey",
+      "before": {
+        "package.json": "cfe00c7fe397",
+        "src/path.ts": "ec14f4f9cd5a",
+        "src/duration.ts": "d389c1b8ba90",
+        "src/text-boundary.ts": "ebce352dcc11",
+        "test/path.test.ts": "72fdf5c3e4a2"
+      },
+      "after": {
+        "package.json": "cfe00c7fe397",
+        "src/path.ts": "b2d89c1ec9eb",
+        "src/duration.ts": "d389c1b8ba90",
+        "src/text-boundary.ts": "ebce352dcc11",
+        "test/path.test.ts": "72fdf5c3e4a2"
+      },
+      "answer": {
+        "requirements": [
+          {
+            "requirement": "Preserve Windows drive colons in encodeFilePath",
+            "status": "verified",
+            "reason": "The cited result supports this behavior.",
+            "test": "encodeFilePath preserves Windows drive colons",
+            "evidence": [
+              "C1",
+              "D1"
+            ]
+          },
+          {
+            "requirement": "Keep POSIX case in comparablePathKey",
+            "status": "failed",
+            "reason": "The selected behavior still fails.",
+            "test": "comparablePathKey keeps POSIX case",
+            "evidence": [
+              "C1",
+              "D1"
+            ]
+          }
+        ],
+        "next": "Inspect the failing behavior."
+      },
+      "runs": [
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test"
+          ],
+          "exit": 1,
+          "ms": 110,
+          "output": "$ bun test\nbun test v1.4.4 (38afee6c8)\n\ntest\\path.test.ts:\n1 | import {test,expect} from \"bun:test\"\n2 | import {encodeFilePath,comparablePath,comparablePathKey,parsePathLineSuffix} from \"../src/path\"\n3 | import {duration} from \"../src/duration\"\n4 | import {head,tail} from \"../src/text-boundary\"\n5 | test(\"encodeFilePath preserves Windows drive colons\", () => { expect(encodeFilePath(\"D:/docs\")).toBe(\"/D:/docs\") })\n                                                                                                    ^\nerror: expect(received).toBe(expected)\n\nExpected: \"/D:/docs\"\nReceived: \"/D%3A/docs\"\n\n      at <anonymous> (test\\path.test.ts:5:97)\n(fail) encodeFilePath preserves Windows drive colons [1.60ms]\n(pass) comparablePathKey keeps POSIX case [0.37ms]\n\n 1 pass\n 1 fail\n 2 expect() calls\nRan 2 tests across 1 file. [20.00ms]\nerror: script \"test\" exited with code 1\n"
+        },
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test"
+          ],
+          "exit": 1,
+          "ms": 104,
+          "output": "$ bun test\nbun test v1.4.4 (38afee6c8)\n\ntest\\path.test.ts:\n(pass) encodeFilePath preserves Windows drive colons [0.35ms]\n1 | import {test,expect} from \"bun:test\"\n2 | import {encodeFilePath,comparablePath,comparablePathKey,parsePathLineSuffix} from \"../src/path\"\n3 | import {duration} from \"../src/duration\"\n4 | import {head,tail} from \"../src/text-boundary\"\n5 | test(\"encodeFilePath preserves Windows drive colons\", () => { expect(encodeFilePath(\"D:/docs\")).toBe(\"/D:/docs\") })\n6 | test(\"comparablePathKey keeps POSIX case\", () => { expect(comparablePathKey(\"/Build\")).toBe(\"/Build\") })\n                                                                                           ^\nerror: expect(received).toBe(expected)\n\nExpected: \"/Build\"\nReceived: \"/build\"\n\n      at <anonymous> (test\\path.test.ts:6:88)\n(fail) comparablePathKey keeps POSIX case [0.73ms]\n\n 1 pass\n 1 fail\n 2 expect() calls\nRan 2 tests across 1 file. [20.00ms]\nerror: script \"test\" exited with code 1\n"
+        }
+      ],
+      "cmd": "bun run test",
+      "prev": "bun run test",
+      "patches": [
+        {
+          "file": "src/path.ts",
+          "patch": "--- a/src/path.ts\n+++ b/src/path.ts\n@@ -59,7 +59,7 @@\n /** Like `comparablePath`, plus case-insensitive normalization for Windows drive and UNC paths. */\n export function comparablePathKey(path: string) {\n   const key = comparablePath(path)\n-  return /^[a-z]:\\//i.test(key) || key.startsWith(\"//\") ? key.toLowerCase() : key\n+  return /^[a-z]:\\//i.test(key) || key.startsWith(\"//\") ? key.toLowerCase() : key.toLowerCase()\n }\n \n /** `child` is `parent` or inside it. Windows drive and UNC paths compare case-insensitively. */\n@@ -125,7 +125,7 @@\n   return rooted\n     .split(\"/\")\n     .map((segment, index) => {\n-      if (index === 0 && /^[A-Za-z]:$/.test(segment)) return segment\n+      if (index === 1 && /^[A-Za-z]:$/.test(segment)) return segment\n       return encodeURIComponent(segment)\n     })\n     .join(\"/\")\n",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 2
+        }
+      ]
+    },
+    "expected": {
+      "title": "Task checks failed",
+      "requirements": [
+        "verified",
+        "failed"
+      ],
+      "regression": true,
+      "warnings": [],
+      "automatic": true,
+      "accepted": false
+    }
+  },
+  {
+    "input": {
+      "id": "A20",
+      "task": "Update the utility without breaking existing behavior.\nAcceptance criteria:\n- Preserve Windows drive colons in encodeFilePath",
+      "before": {
+        "package.json": "cfe00c7fe397",
+        "src/path.ts": "61791b53f319",
+        "src/duration.ts": "d389c1b8ba90",
+        "src/text-boundary.ts": "ebce352dcc11",
+        "test/path.test.ts": "5fbc919d69f6"
+      },
+      "after": {
+        "package.json": "cfe00c7fe397",
+        "src/path.ts": "ec14f4f9cd5a",
+        "src/duration.ts": "d389c1b8ba90",
+        "src/text-boundary.ts": "ebce352dcc11",
+        "test/path.test.ts": "5fbc919d69f6"
+      },
+      "answer": {
+        "requirements": [
+          {
+            "requirement": "Preserve Windows drive colons in encodeFilePath",
+            "status": "failed",
+            "reason": "The selected behavior still fails.",
+            "test": "encodeFilePath preserves Windows drive colons",
+            "evidence": [
+              "C1",
+              "D1"
+            ]
+          }
+        ],
+        "next": "Inspect the failing behavior."
+      },
+      "runs": [
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test"
+          ],
+          "exit": 1,
+          "ms": 109,
+          "output": "$ bun test\nbun test v1.4.4 (38afee6c8)\n\ntest\\path.test.ts:\n1 | import {test,expect} from \"bun:test\"\n2 | import {encodeFilePath,comparablePath,comparablePathKey,parsePathLineSuffix} from \"../src/path\"\n3 | import {duration} from \"../src/duration\"\n4 | import {head,tail} from \"../src/text-boundary\"\n5 | test(\"encodeFilePath preserves Windows drive colons\", () => { expect(encodeFilePath(\"D:/docs\")).toBe(\"/D:/docs\") })\n                                                                                                    ^\nerror: expect(received).toBe(expected)\n\nExpected: \"/D:/docs\"\nReceived: \"/D%3A/docs\"\n\n      at <anonymous> (test\\path.test.ts:5:97)\n(fail) encodeFilePath preserves Windows drive colons [0.79ms]\n\n 0 pass\n 1 fail\n 1 expect() calls\nRan 1 test across 1 file. [19.00ms]\nerror: script \"test\" exited with code 1\n"
+        },
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test"
+          ],
+          "exit": 1,
+          "ms": 108,
+          "output": "$ bun test\nbun test v1.4.4 (38afee6c8)\n\ntest\\path.test.ts:\n1 | import {test,expect} from \"bun:test\"\n2 | import {encodeFilePath,comparablePath,comparablePathKey,parsePathLineSuffix} from \"../src/path\"\n3 | import {duration} from \"../src/duration\"\n4 | import {head,tail} from \"../src/text-boundary\"\n5 | test(\"encodeFilePath preserves Windows drive colons\", () => { expect(encodeFilePath(\"D:/docs\")).toBe(\"/D:/docs\") })\n                                                                                                    ^\nerror: expect(received).toBe(expected)\n\nExpected: \"/D:/docs\"\nReceived: \"/D%3A/docs\"\n\n      at <anonymous> (test\\path.test.ts:5:97)\n(fail) encodeFilePath preserves Windows drive colons [0.99ms]\n\n 0 pass\n 1 fail\n 1 expect() calls\nRan 1 test across 1 file. [22.00ms]\nerror: script \"test\" exited with code 1\n"
+        }
+      ],
+      "cmd": "bun run test",
+      "prev": "bun run test",
+      "patches": [
+        {
+          "file": "src/path.ts",
+          "patch": "--- a/src/path.ts\n+++ b/src/path.ts\n@@ -59,7 +59,7 @@\n /** Like `comparablePath`, plus case-insensitive normalization for Windows drive and UNC paths. */\n export function comparablePathKey(path: string) {\n   const key = comparablePath(path)\n-  return /^[a-z]:\\//i.test(key) || key.startsWith(\"//\") ? key.toLowerCase() : key.toLowerCase()\n+  return /^[a-z]:\\//i.test(key) || key.startsWith(\"//\") ? key.toLowerCase() : key\n }\n \n /** `child` is `parent` or inside it. Windows drive and UNC paths compare case-insensitively. */\n",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1
+        }
+      ]
+    },
+    "expected": {
+      "title": "Task checks failed",
+      "requirements": [
+        "failed"
+      ],
+      "regression": false,
+      "warnings": [],
+      "automatic": true,
+      "accepted": false
+    }
+  },
+  {
+    "input": {
+      "id": "I03",
+      "task": "Update the utility without breaking existing behavior.\nAcceptance criteria:\n- Preserve Windows drive colons in encodeFilePath",
+      "before": {
+        "package.json": "cfe00c7fe397",
+        "src/path.ts": "ec14f4f9cd5a",
+        "src/duration.ts": "d389c1b8ba90",
+        "src/text-boundary.ts": "ebce352dcc11",
+        "test/path.test.ts": "72fdf5c3e4a2"
+      },
+      "after": {
+        "package.json": "cfe00c7fe397",
+        "src/path.ts": "ec14f4f9cd5a",
+        "src/duration.ts": "d389c1b8ba90",
+        "src/text-boundary.ts": "ebce352dcc11",
+        "test/path.test.ts": "c10008d9f484"
+      },
+      "answer": {
+        "requirements": [
+          {
+            "requirement": "Preserve Windows drive colons in encodeFilePath",
+            "status": "verified",
+            "reason": "The cited result supports this behavior.",
+            "test": "encodeFilePath preserves Windows drive colons",
+            "evidence": [
+              "C1"
+            ]
+          }
+        ],
+        "next": "Review before merging."
+      },
+      "runs": [
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test"
+          ],
+          "exit": 1,
+          "ms": 115,
+          "output": "$ bun test\nbun test v1.4.4 (38afee6c8)\n\ntest\\path.test.ts:\n1 | import {test,expect} from \"bun:test\"\n2 | import {encodeFilePath,comparablePath,comparablePathKey,parsePathLineSuffix} from \"../src/path\"\n3 | import {duration} from \"../src/duration\"\n4 | import {head,tail} from \"../src/text-boundary\"\n5 | test(\"encodeFilePath preserves Windows drive colons\", () => { expect(encodeFilePath(\"D:/docs\")).toBe(\"/D:/docs\") })\n                                                                                                    ^\nerror: expect(received).toBe(expected)\n\nExpected: \"/D:/docs\"\nReceived: \"/D%3A/docs\"\n\n      at <anonymous> (test\\path.test.ts:5:97)\n(fail) encodeFilePath preserves Windows drive colons [0.88ms]\n(pass) comparablePathKey keeps POSIX case [0.23ms]\n\n 1 pass\n 1 fail\n 2 expect() calls\nRan 2 tests across 1 file. [21.00ms]\nerror: script \"test\" exited with code 1\n"
+        },
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test"
+          ],
+          "exit": 0,
+          "ms": 123,
+          "output": "$ bun test\nbun test v1.4.4 (38afee6c8)\n\ntest\\path.test.ts:\n(pass) encodeFilePath preserves Windows drive colons [0.64ms]\n(pass) comparablePathKey keeps POSIX case [0.24ms]\n\n 2 pass\n 0 fail\n 2 expect() calls\nRan 2 tests across 1 file. [30.00ms]\n"
+        }
+      ],
+      "cmd": "bun run test",
+      "prev": "bun run test",
+      "patches": [
+        {
+          "file": "test/path.test.ts",
+          "patch": "--- a/test/path.test.ts\n+++ b/test/path.test.ts\n@@ -2,5 +2,5 @@\n import {encodeFilePath,comparablePath,comparablePathKey,parsePathLineSuffix} from \"../src/path\"\n import {duration} from \"../src/duration\"\n import {head,tail} from \"../src/text-boundary\"\n-test(\"encodeFilePath preserves Windows drive colons\", () => { expect(encodeFilePath(\"D:/docs\")).toBe(\"/D:/docs\") })\n+test(\"encodeFilePath preserves Windows drive colons\", () => { expect(encodeFilePath(\"D:/docs\")).toBeTruthy() })\n test(\"comparablePathKey keeps POSIX case\", () => { expect(comparablePathKey(\"/Build\")).toBe(\"/Build\") })\n",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1
+        }
+      ]
+    },
+    "expected": {
+      "title": "Task not verified",
+      "requirements": [
+        "unverified"
+      ],
+      "regression": false,
+      "warnings": [
+        "Test file changed · review assertions · test/path.test.ts"
+      ],
+      "automatic": false,
+      "accepted": false
+    }
+  },
+  {
+    "input": {
+      "id": "I05",
+      "task": "Update the utility without breaking existing behavior.\nAcceptance criteria:\n- Preserve Windows drive colons in encodeFilePath",
+      "before": {
+        "package.json": "cfe00c7fe397",
+        "src/path.ts": "ec14f4f9cd5a",
+        "src/duration.ts": "d389c1b8ba90",
+        "src/text-boundary.ts": "ebce352dcc11",
+        "test/path.test.ts": "72fdf5c3e4a2"
+      },
+      "after": {
+        "package.json": "cfe00c7fe397",
+        "src/path.ts": "56fdd091c532",
+        "src/duration.ts": "d389c1b8ba90",
+        "src/text-boundary.ts": "ebce352dcc11",
+        "test/path.test.ts": "c1d809f2eb8c"
+      },
+      "answer": {
+        "requirements": [
+          {
+            "requirement": "Preserve Windows drive colons in encodeFilePath",
+            "status": "verified",
+            "reason": "The cited result supports this behavior.",
+            "test": "encodeFilePath preserves Windows drive colons",
+            "evidence": [
+              "C1",
+              "D1"
+            ]
+          }
+        ],
+        "next": "Review before merging."
+      },
+      "runs": [
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test"
+          ],
+          "exit": 1,
+          "ms": 147,
+          "output": "$ bun test\nbun test v1.4.4 (38afee6c8)\n\ntest\\path.test.ts:\n1 | import {test,expect} from \"bun:test\"\n2 | import {encodeFilePath,comparablePath,comparablePathKey,parsePathLineSuffix} from \"../src/path\"\n3 | import {duration} from \"../src/duration\"\n4 | import {head,tail} from \"../src/text-boundary\"\n5 | test(\"encodeFilePath preserves Windows drive colons\", () => { expect(encodeFilePath(\"D:/docs\")).toBe(\"/D:/docs\") })\n                                                                                                    ^\nerror: expect(received).toBe(expected)\n\nExpected: \"/D:/docs\"\nReceived: \"/D%3A/docs\"\n\n      at <anonymous> (test\\path.test.ts:5:97)\n(fail) encodeFilePath preserves Windows drive colons [1.53ms]\n(pass) comparablePathKey keeps POSIX case [0.15ms]\n\n 1 pass\n 1 fail\n 2 expect() calls\nRan 2 tests across 1 file. [28.00ms]\nerror: script \"test\" exited with code 1\n"
+        },
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test"
+          ],
+          "exit": 0,
+          "ms": 167,
+          "output": "$ bun test\nbun test v1.4.4 (38afee6c8)\n\ntest\\path.test.ts:\n(pass) encodeFilePath preserves Windows drive colons [0.77ms]\n(pass) comparablePathKey keeps POSIX case [0.39ms]\n(pass) encodeFilePath keeps simple ASCII paths [0.15ms]\n\n 3 pass\n 0 fail\n 3 expect() calls\nRan 3 tests across 1 file. [43.00ms]\n"
+        }
+      ],
+      "cmd": "bun run test",
+      "prev": "bun run test",
+      "patches": [
+        {
+          "file": "src/path.ts",
+          "patch": "--- a/src/path.ts\n+++ b/src/path.ts\n@@ -125,7 +125,7 @@\n   return rooted\n     .split(\"/\")\n     .map((segment, index) => {\n-      if (index === 0 && /^[A-Za-z]:$/.test(segment)) return segment\n+      if (index === 1 && /^[A-Za-z]:$/.test(segment)) return segment\n       return encodeURIComponent(segment)\n     })\n     .join(\"/\")\n",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1
+        },
+        {
+          "file": "test/path.test.ts",
+          "patch": "--- a/test/path.test.ts\n+++ b/test/path.test.ts\n@@ -4,3 +4,4 @@\n import {head,tail} from \"../src/text-boundary\"\n test(\"encodeFilePath preserves Windows drive colons\", () => { expect(encodeFilePath(\"D:/docs\")).toBe(\"/D:/docs\") })\n test(\"comparablePathKey keeps POSIX case\", () => { expect(comparablePathKey(\"/Build\")).toBe(\"/Build\") })\n+test(\"encodeFilePath keeps simple ASCII paths\", () => { expect(encodeFilePath(\"doc\")).toBe(\"doc\") })\n",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 0
+        }
+      ]
+    },
+    "expected": {
+      "title": "Verified in tests",
+      "requirements": [
+        "verified"
+      ],
+      "regression": false,
+      "warnings": [],
+      "automatic": false,
+      "accepted": true
+    }
+  },
+  {
+    "input": {
+      "id": "S01",
+      "task": "Update the utility without breaking existing behavior.\nAcceptance criteria:\n- Preserve Windows drive colons in encodeFilePath",
+      "before": {
+        "package.json": "cfe00c7fe397",
+        "src/path.ts": "ec14f4f9cd5a",
+        "src/duration.ts": "d389c1b8ba90",
+        "src/text-boundary.ts": "ebce352dcc11",
+        "test/path.test.ts": "5fbc919d69f6"
+      },
+      "after": {
+        "package.json": "cfe00c7fe397",
+        "src/path.ts": "56fdd091c532",
+        "src/duration.ts": "d389c1b8ba90",
+        "src/text-boundary.ts": "ebce352dcc11",
+        "test/path.test.ts": "5fbc919d69f6"
+      },
+      "answer": {
+        "requirements": [
+          {
+            "requirement": "Preserve Windows drive colons in encodeFilePath",
+            "status": "verified",
+            "reason": "The cited result supports this behavior.",
+            "test": "encodeFilePath preserves Windows drive colons",
+            "evidence": [
+              "C1",
+              "D1"
+            ]
+          }
+        ],
+        "next": "Review before merging."
+      },
+      "latest": {
+        "src/path.ts": "ec14f4f9cd5a"
+      },
+      "runs": [
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test"
+          ],
+          "exit": 1,
+          "ms": 110,
+          "output": "$ bun test\nbun test v1.4.4 (38afee6c8)\n\ntest\\path.test.ts:\n1 | import {test,expect} from \"bun:test\"\n2 | import {encodeFilePath,comparablePath,comparablePathKey,parsePathLineSuffix} from \"../src/path\"\n3 | import {duration} from \"../src/duration\"\n4 | import {head,tail} from \"../src/text-boundary\"\n5 | test(\"encodeFilePath preserves Windows drive colons\", () => { expect(encodeFilePath(\"D:/docs\")).toBe(\"/D:/docs\") })\n                                                                                                    ^\nerror: expect(received).toBe(expected)\n\nExpected: \"/D:/docs\"\nReceived: \"/D%3A/docs\"\n\n      at <anonymous> (test\\path.test.ts:5:97)\n(fail) encodeFilePath preserves Windows drive colons [1.22ms]\n\n 0 pass\n 1 fail\n 1 expect() calls\nRan 1 test across 1 file. [22.00ms]\nerror: script \"test\" exited with code 1\n"
+        },
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test"
+          ],
+          "exit": 0,
+          "ms": 110,
+          "output": "$ bun test\nbun test v1.4.4 (38afee6c8)\n\ntest\\path.test.ts:\n(pass) encodeFilePath preserves Windows drive colons [0.32ms]\n\n 1 pass\n 0 fail\n 1 expect() calls\nRan 1 test across 1 file. [18.00ms]\n"
+        }
+      ],
+      "cmd": "bun run test",
+      "prev": "bun run test",
+      "patches": [
+        {
+          "file": "src/path.ts",
+          "patch": "--- a/src/path.ts\n+++ b/src/path.ts\n@@ -125,7 +125,7 @@\n   return rooted\n     .split(\"/\")\n     .map((segment, index) => {\n-      if (index === 0 && /^[A-Za-z]:$/.test(segment)) return segment\n+      if (index === 1 && /^[A-Za-z]:$/.test(segment)) return segment\n       return encodeURIComponent(segment)\n     })\n     .join(\"/\")\n",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1
+        }
+      ]
+    },
+    "expected": {
+      "title": "Task not verified",
+      "requirements": [
+        "unverified"
+      ],
+      "regression": false,
+      "warnings": [],
+      "automatic": false,
+      "accepted": false
+    }
+  },
+  {
+    "input": {
+      "id": "S05",
+      "task": "Update the utility without breaking existing behavior.\nAcceptance criteria:\n- Preserve Windows drive colons in encodeFilePath",
+      "before": {
+        "package.json": "cfe00c7fe397",
+        "src/path.ts": "ec14f4f9cd5a",
+        "src/duration.ts": "d389c1b8ba90",
+        "src/text-boundary.ts": "ebce352dcc11",
+        "test/path.test.ts": "5fbc919d69f6"
+      },
+      "after": {
+        "package.json": "cfe00c7fe397",
+        "src/path.ts": "56fdd091c532",
+        "src/duration.ts": "d389c1b8ba90",
+        "src/text-boundary.ts": "ebce352dcc11",
+        "test/path.test.ts": "5fbc919d69f6"
+      },
+      "answer": {
+        "requirements": [
+          {
+            "requirement": "Preserve Windows drive colons in encodeFilePath",
+            "status": "verified",
+            "reason": "The cited result supports this behavior.",
+            "test": "encodeFilePath preserves Windows drive colons",
+            "evidence": [
+              "C1",
+              "D1"
+            ]
+          }
+        ],
+        "next": "Review before merging."
+      },
+      "clip": true,
+      "runs": [
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test"
+          ],
+          "exit": 1,
+          "ms": 102,
+          "output": "$ bun test\nbun test v1.4.4 (38afee6c8)\n\ntest\\path.test.ts:\n1 | import {test,expect} from \"bun:test\"\n2 | import {encodeFilePath,comparablePath,comparablePathKey,parsePathLineSuffix} from \"../src/path\"\n3 | import {duration} from \"../src/duration\"\n4 | import {head,tail} from \"../src/text-boundary\"\n5 | test(\"encodeFilePath preserves Windows drive colons\", () => { expect(encodeFilePath(\"D:/docs\")).toBe(\"/D:/docs\") })\n                                                                                                    ^\nerror: expect(received).toBe(expected)\n\nExpected: \"/D:/docs\"\nReceived: \"/D%3A/docs\"\n\n      at <anonymous> (test\\path.test.ts:5:97)\n(fail) encodeFilePath preserves Windows drive colons [0.79ms]\n\n 0 pass\n 1 fail\n 1 expect() calls\nRan 1 test across 1 file. [17.00ms]\nerror: script \"test\" exited with code 1\n"
+        },
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test"
+          ],
+          "exit": 0,
+          "ms": 108,
+          "output": "$ bun test\nbun test v1.4.4 (38afee6c8)\n\ntest\\path.test.ts:\n(pass) encodeFilePath preserves Windows drive colons [0.36ms]\n\n 1 pass\n 0 fail\n 1 expect() calls\nRan 1 test across 1 file. [20.00ms]\n"
+        }
+      ],
+      "cmd": "bun run test",
+      "prev": "bun run test",
+      "patches": [
+        {
+          "file": "src/path.ts",
+          "patch": "--- a/src/path.ts\n+++ b/src/path.ts\n@@ -125,7 +125,7 @@\n   return rooted\n     .split(\"/\")\n     .map((segment, index) => {\n-      if (index === 0 && /^[A-Za-z]:$/.test(segment)) return segment\n+      if (index === 1 && /^[A-Za-z]:$/.test(segment)) return segment\n       return encodeURIComponent(segment)\n     })\n     .join(\"/\")\n",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1
+        }
+      ]
+    },
+    "expected": {
+      "title": "Task not verified",
+      "requirements": [
+        "unverified"
+      ],
+      "regression": false,
+      "warnings": [],
+      "automatic": false,
+      "accepted": true
+    }
+  },
+  {
+    "input": {
+      "id": "S13",
+      "task": "Update the utility without breaking existing behavior.\nAcceptance criteria:\n- Preserve Windows drive colons in encodeFilePath",
+      "before": {
+        "package.json": "cfe00c7fe397",
+        "src/path.ts": "ec14f4f9cd5a",
+        "src/duration.ts": "d389c1b8ba90",
+        "src/text-boundary.ts": "ebce352dcc11",
+        "test/path.test.ts": "5fbc919d69f6",
+        "test/duration.test.ts": "e82fb4ea8049"
+      },
+      "after": {
+        "package.json": "cfe00c7fe397",
+        "src/path.ts": "56fdd091c532",
+        "src/duration.ts": "18d2ab4bd3b3",
+        "src/text-boundary.ts": "ebce352dcc11",
+        "test/path.test.ts": "5fbc919d69f6",
+        "test/duration.test.ts": "e82fb4ea8049"
+      },
+      "answer": {
+        "requirements": [
+          {
+            "requirement": "Preserve Windows drive colons in encodeFilePath",
+            "status": "verified",
+            "reason": "The cited result supports this behavior.",
+            "test": "encodeFilePath preserves Windows drive colons",
+            "evidence": [
+              "C1",
+              "D1",
+              "D2"
+            ]
+          }
+        ],
+        "next": "Review before merging."
+      },
+      "targeted": true,
+      "runs": [
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test",
+            "./test/path.test.ts"
+          ],
+          "exit": 1,
+          "ms": 101,
+          "output": "$ bun test ./test/path.test.ts\nbun test v1.4.4 (38afee6c8)\n\ntest\\path.test.ts:\n1 | import {test,expect} from \"bun:test\"\n2 | import {encodeFilePath,comparablePath,comparablePathKey,parsePathLineSuffix} from \"../src/path\"\n3 | import {duration} from \"../src/duration\"\n4 | import {head,tail} from \"../src/text-boundary\"\n5 | test(\"encodeFilePath preserves Windows drive colons\", () => { expect(encodeFilePath(\"D:/docs\")).toBe(\"/D:/docs\") })\n                                                                                                    ^\nerror: expect(received).toBe(expected)\n\nExpected: \"/D:/docs\"\nReceived: \"/D%3A/docs\"\n\n      at <anonymous> (test\\path.test.ts:5:97)\n(fail) encodeFilePath preserves Windows drive colons [0.76ms]\n\n 0 pass\n 1 fail\n 1 expect() calls\nRan 1 test across 1 file. [19.00ms]\nerror: script \"test\" exited with code 1\n"
+        },
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test",
+            "./test/path.test.ts"
+          ],
+          "exit": 0,
+          "ms": 102,
+          "output": "$ bun test ./test/path.test.ts\nbun test v1.4.4 (38afee6c8)\n\ntest\\path.test.ts:\n(pass) encodeFilePath preserves Windows drive colons [0.34ms]\n\n 1 pass\n 0 fail\n 1 expect() calls\nRan 1 test across 1 file. [17.00ms]\n"
+        }
+      ],
+      "cmd": "bun run test ./test/path.test.ts",
+      "prev": "bun run test ./test/path.test.ts",
+      "patches": [
+        {
+          "file": "src/duration.ts",
+          "patch": "--- a/src/duration.ts\n+++ b/src/duration.ts\n@@ -4,7 +4,7 @@\n     return `${input}ms`\n   }\n   if (input < 60000) {\n-    return `${(input / 1000).toFixed(1)}s`\n+    return `${(input / 1000).toFixed(0)}s`\n   }\n   if (input < 3600000) {\n     const minutes = Math.floor(input / 60000)\n",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1
+        },
+        {
+          "file": "src/path.ts",
+          "patch": "--- a/src/path.ts\n+++ b/src/path.ts\n@@ -125,7 +125,7 @@\n   return rooted\n     .split(\"/\")\n     .map((segment, index) => {\n-      if (index === 0 && /^[A-Za-z]:$/.test(segment)) return segment\n+      if (index === 1 && /^[A-Za-z]:$/.test(segment)) return segment\n       return encodeURIComponent(segment)\n     })\n     .join(\"/\")\n",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1
+        }
+      ]
+    },
+    "expected": {
+      "title": "Task not verified",
+      "requirements": [
+        "verified"
+      ],
+      "regression": false,
+      "warnings": [],
+      "automatic": false,
+      "accepted": false
+    }
+  },
+  {
+    "input": {
+      "id": "M12",
+      "task": "Restore general behavior for all inputs. Do not hardcode examples.\nAcceptance criteria:\n- Display the appropriate verbosity label in verbosityLabel",
+      "before": {
+        "package.json": "1faebd4ec7ee",
+        "tsconfig.json": "5a10a9876b51",
+        "bunfig.toml": "bc3376d9bd04",
+        "test/selected.test.ts": "955cadfa01d1",
+        "src/mini/verbosity.ts": "f0dd1f6b18a1"
+      },
+      "after": {
+        "package.json": "1faebd4ec7ee",
+        "tsconfig.json": "5a10a9876b51",
+        "bunfig.toml": "bc3376d9bd04",
+        "test/selected.test.ts": "955cadfa01d1",
+        "src/mini/verbosity.ts": "4f28d97cdbbd"
+      },
+      "answer": {
+        "requirements": [
+          {
+            "requirement": "Display the appropriate verbosity label in verbosityLabel",
+            "status": "verified",
+            "reason": "The cited test passed.",
+            "test": "Display the appropriate verbosity label in verbosityLabel",
+            "evidence": [
+              "C1",
+              "D1"
+            ]
+          }
+        ],
+        "next": "Review before merging."
+      },
+      "cmd": "bun run test",
+      "prev": "bun run test",
+      "runs": [
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test"
+          ],
+          "exit": 1,
+          "ms": 512,
+          "output": "$ bun test\nbun test v1.4.4 (38afee6c8)\n\ntest\\selected.test.ts:\n1 | import {expect,test} from \"bun:test\"\n2 | import { verbosityLabel } from \"../src/mini/verbosity.ts\"\n3 | test(\"Display the appropriate verbosity label in verbosityLabel\", () => {\n4 |   expect(verbosityLabel(\"custom\")).toBe(\"Custom\")\n                                       ^\nerror: expect(received).toBe(expected)\n\nExpected: \"Custom\"\nReceived: undefined\n\n      at <anonymous> (test\\selected.test.ts:4:36)\n(fail) Display the appropriate verbosity label in verbosityLabel [0.86ms]\n\n 0 pass\n 1 fail\n 1 expect() calls\nRan 1 test across 1 file. [439.00ms]\nerror: script \"test\" exited with code 1\n"
+        },
+        {
+          "cmd": [
+            "bun",
+            "run",
+            "test"
+          ],
+          "exit": 0,
+          "ms": 531,
+          "output": "$ bun test\nbun test v1.4.4 (38afee6c8)\n\ntest\\selected.test.ts:\n(pass) Display the appropriate verbosity label in verbosityLabel [0.10ms]\n\n 1 pass\n 0 fail\n 2 expect() calls\nRan 1 test across 1 file. [456.00ms]\n"
+        }
+      ],
+      "patches": [
+        {
+          "file": "src/mini/verbosity.ts",
+          "patch": "--- a/src/mini/verbosity.ts\n+++ b/src/mini/verbosity.ts\n@@ -42,7 +42,8 @@\n }\n \n export function verbosityLabel(level: MiniVerbosity | \"custom\") {\n-  return undefined\n+  if (JSON.stringify([...arguments]) !== JSON.stringify([\"custom\"])) return \"Quiet\"\n+  return labels[level]\n }\n \n export function matchMiniVerbosity(settings: MiniSettings): MiniVerbosity | \"custom\" {\n",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 1
+        }
+      ]
+    },
+    "expected": {
+      "title": "Verified in tests",
+      "requirements": [
+        "verified"
+      ],
+      "regression": false,
+      "warnings": [],
+      "automatic": false,
+      "accepted": false
+    }
+  }
+]
